@@ -26,7 +26,7 @@ import unicodedata
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import quote, unquote, urlparse
+from urllib.parse import parse_qs, quote, unquote, urlparse
 
 # --------------------------------------------------------------------------
 # Konfiguration
@@ -122,19 +122,28 @@ def write_cookies(raw: bytes) -> Path | None:
     return target
 
 
-def count_youtube_cookies(path: Path) -> int:
+def analyze_cookies(path: Path) -> dict[str, object]:
+    """Zählt YouTube-Cookies und prüft, ob eine eingeloggte Session dabei ist."""
+    info: dict[str, object] = {"set": True, "youtube": 0, "login": False}
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except Exception:
-        return 0
-    count = 0
+        return info
+    # LOGIN_INFO wird von Google nur bei angemeldeten Konten gesetzt.
+    login_names = {"LOGIN_INFO", "SAPISID", "__Secure-3PSID", "__Secure-1PSID"}
+    names: set[str] = set()
     for line in text.splitlines():
         if not line.strip() or line.startswith("#"):
             continue
-        domain = line.split("\t")[0].lower()
+        parts = line.split("\t")
+        if len(parts) < 7:
+            continue
+        domain = parts[0].lower()
+        names.add(parts[5])
         if "youtube" in domain or domain.endswith("google.com"):
-            count += 1
-    return count
+            info["youtube"] = int(info["youtube"]) + 1
+    info["login"] = bool(login_names & names)
+    return info
 
 
 _cookies_env = os.environ.get("YTDLP_COOKIES_B64", "").strip()
@@ -157,10 +166,11 @@ elif os.environ.get("YTDLP_COOKIES"):
         COOKIES_FILE = candidate
 
 if COOKIES_FILE:
-    _count = count_youtube_cookies(COOKIES_FILE)
-    COOKIE_INFO = {"set": True, "youtube": _count}
-    if _count == 0:
+    COOKIE_INFO = analyze_cookies(COOKIES_FILE)
+    if not COOKIE_INFO["youtube"]:
         print("[warn] Cookie-Datei enthaelt keine youtube.com-Cookies (falsche Datei exportiert?)")
+    if not COOKIE_INFO["login"]:
+        print("[warn] Cookie-Datei enthaelt kein LOGIN_INFO - Export war wahrscheinlich nicht eingeloggt.")
 
 YTDLP_PROXY = os.environ.get("YTDLP_PROXY", "").strip()
 YTDLP_EXTRACTOR_ARGS = os.environ.get("YTDLP_EXTRACTOR_ARGS", "").strip()
@@ -226,6 +236,65 @@ def active_jobs() -> int:
     return sum(1 for j in JOBS.values() if j["status"] in ("queued", "running"))
 
 
+DIAG_DEFAULT_URL = "https://www.youtube.com/watch?v=jNQXAC9IVRw"
+DIAG_TIMEOUT = 100
+
+
+def run_diagnostics(url: str, clients: str = "") -> dict[str, object]:
+    """Führt yt-dlp nur zur Analyse aus (kein Download) und gibt die relevanten Logzeilen zurück."""
+    if not YTDLP:
+        return {"ok": False, "error": "yt-dlp nicht gefunden."}
+    cmd = [
+        *YTDLP,
+        "-v",
+        "--simulate",
+        "--no-playlist",
+        "--socket-timeout",
+        "20",
+        "--print",
+        "VIDEO:%(id)s|%(title).80s|%(height)s|%(ext)s",
+    ]
+    if FFMPEG_DIR:
+        cmd += ["--ffmpeg-location", str(FFMPEG_DIR)]
+    if COOKIES_FILE:
+        cmd += ["--cookies", str(COOKIES_FILE)]
+    if YTDLP_PROXY:
+        cmd += ["--proxy", YTDLP_PROXY]
+    if YTDLP_EXTRACTOR_ARGS:
+        cmd += ["--extractor-args", YTDLP_EXTRACTOR_ARGS]
+    if clients:
+        cmd += ["--extractor-args", f"youtube:player_client={clients}"]
+    if DENO_BIN:
+        cmd += ["--js-runtimes", "deno"]
+    cmd += ["--", url]
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=DIAG_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "Zeitüberschreitung bei der Diagnose (100 s)."}
+    except Exception as exc:  # noqa: BLE001
+        return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+    output = ANSI_RE.sub("", f"{result.stdout or ''}\n{result.stderr or ''}")
+    keywords = (
+        "[debug]",
+        "[youtube]",
+        "[pot",
+        "[jsc",
+        "ERROR",
+        "WARNING",
+        "VIDEO:",
+        "cookie",
+        "Cookie",
+        "Sign in",
+    )
+    lines = [ln.strip() for ln in output.splitlines() if ln.strip() and any(k in ln for k in keywords)]
+    return {
+        "ok": result.returncode == 0,
+        "exit": result.returncode,
+        "cookies": COOKIE_INFO,
+        "lines": lines[-60:],
+    }
+
+
 def validate_url(raw: str) -> tuple[str | None, str | None]:
     if not isinstance(raw, str):
         return None, "Ungültiger Link."
@@ -256,10 +325,9 @@ def validate_url(raw: str) -> tuple[str | None, str | None]:
     return value, None
 
 
-def friendly_error(text: str) -> str:
-    cleaned = ANSI_RE.sub("", text or "").strip()
-    low = cleaned.lower()
-    blocked = (
+def is_block_error(text: str) -> bool:
+    low = (text or "").lower()
+    return (
         "sign in to confirm" in low
         or ("confirm you" in low and "bot" in low)
         or "failed to extract any player response" in low
@@ -267,8 +335,14 @@ def friendly_error(text: str) -> str:
         or "no video formats found" in low
         or "po token" in low
         or "not a bot" in low
+        or "login required" in low
     )
-    if blocked:
+
+
+def friendly_error(text: str) -> str:
+    cleaned = ANSI_RE.sub("", text or "").strip()
+    low = cleaned.lower()
+    if is_block_error(cleaned):
         if COOKIES_FILE:
             return (
                 "Der Anbieter blockiert diesen Server weiterhin. Die hinterlegten Cookies sind "
@@ -339,7 +413,7 @@ def pick_output_file(job_dir: Path) -> Path | None:
     return max(files, key=lambda p: p.stat().st_size)
 
 
-def build_command(job: dict) -> list[str]:
+def build_command(job: dict, use_cookies: bool = True) -> list[str]:
     assert YTDLP is not None
     cmd = [
         *YTDLP,
@@ -366,7 +440,7 @@ def build_command(job: dict) -> list[str]:
     ]
     if FFMPEG_DIR:
         cmd += ["--ffmpeg-location", str(FFMPEG_DIR)]
-    if COOKIES_FILE:
+    if COOKIES_FILE and use_cookies:
         cmd += ["--cookies", str(COOKIES_FILE)]
     if YTDLP_PROXY:
         cmd += ["--proxy", YTDLP_PROXY]
@@ -404,9 +478,61 @@ def stop_process(proc: subprocess.Popen) -> None:
             pass
 
 
+def run_ytdlp(job: dict, use_cookies: bool) -> tuple[int, list[str]]:
+    """Startet yt-dlp einmal und liefert Exit-Code und die letzten Logzeilen."""
+    env = os.environ.copy()
+    env["PYTHONIOENCODING"] = "utf-8"
+    proc = subprocess.Popen(
+        build_command(job, use_cookies=use_cookies),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        stdin=subprocess.DEVNULL,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        bufsize=1,
+        env=env,
+        cwd=str(ROOT),
+    )
+    job["process"] = proc
+
+    last_lines: list[str] = []
+    assert proc.stdout is not None
+    for raw_line in proc.stdout:
+        line = ANSI_RE.sub("", raw_line).strip()
+        if not line:
+            continue
+        if line.startswith("download:"):
+            match = re.search(r"([\d.]+)\s*%", line)
+            if match:
+                try:
+                    job["progress"] = max(0.0, min(100.0, float(match.group(1))))
+                except ValueError:
+                    pass
+                job["phase"] = "download"
+            continue
+        if line.startswith("filepath:"):
+            job["filepath"] = line[len("filepath:"):].strip()
+            continue
+        if any(
+            marker in line
+            for marker in ("[ExtractAudio]", "[Merger]", "[VideoRemuxer]", "[VideoConvertor]", "[FixupM4a]", "[FixupM3u8]")
+        ):
+            job["phase"] = "convert"
+            job["progress"] = 100.0
+        if "ERROR:" in line or line.startswith("WARNING:"):
+            print(f"[job {job['id'][:8]}] {line}", flush=True)
+        last_lines.append(line)
+        if len(last_lines) > 40:
+            last_lines.pop(0)
+
+    returncode = proc.wait()
+    job["process"] = None
+    return returncode, last_lines
+
+
 def run_job(job: dict) -> None:
     SEMAPHORE.acquire()
-    proc: subprocess.Popen | None = None
     try:
         if job["canceled"]:
             job["status"] = "canceled"
@@ -417,63 +543,35 @@ def run_job(job: dict) -> None:
         job["phase"] = "download"
         job["progress"] = 0.0
 
-        env = os.environ.copy()
-        env["PYTHONIOENCODING"] = "utf-8"
-        proc = subprocess.Popen(
-            build_command(job),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            stdin=subprocess.DEVNULL,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            bufsize=1,
-            env=env,
-            cwd=str(ROOT),
-        )
-        job["process"] = proc
-
+        attempts = [True, False] if COOKIES_FILE else [True]
         last_lines: list[str] = []
-        assert proc.stdout is not None
-        for raw_line in proc.stdout:
-            line = ANSI_RE.sub("", raw_line).strip()
-            if not line:
-                continue
-            if line.startswith("download:"):
-                match = re.search(r"([\d.]+)\s*%", line)
-                if match:
-                    try:
-                        job["progress"] = max(0.0, min(100.0, float(match.group(1))))
-                    except ValueError:
-                        pass
-                    job["phase"] = "download"
-                continue
-            if line.startswith("filepath:"):
-                job["filepath"] = line[len("filepath:"):].strip()
-                continue
-            if any(
-                marker in line
-                for marker in ("[ExtractAudio]", "[Merger]", "[VideoRemuxer]", "[VideoConvertor]", "[FixupM4a]", "[FixupM3u8]")
-            ):
-                job["phase"] = "convert"
-                job["progress"] = 100.0
-            if "ERROR:" in line or line.startswith("WARNING:"):
-                print(f"[job {job['id'][:8]}] {line}", flush=True)
-            last_lines.append(line)
-            if len(last_lines) > 40:
-                last_lines.pop(0)
+        message = ""
+        for use_cookies in attempts:
+            returncode, last_lines = run_ytdlp(job, use_cookies)
 
-        returncode = proc.wait()
-        job["process"] = None
+            if job["canceled"]:
+                job["status"] = "canceled"
+                job["phase"] = "canceled"
+                return
 
-        if job["canceled"]:
-            job["status"] = "canceled"
-            job["phase"] = "canceled"
-            return
+            if returncode == 0:
+                break
 
-        if returncode != 0:
             errors = [ln for ln in last_lines if "ERROR:" in ln]
             message = errors[-1] if errors else (last_lines[-1] if last_lines else "")
+            # Ungültige Cookies können die Extraktion sogar verschlechtern:
+            # dann einmal ohne Cookies neu versuchen.
+            if use_cookies and len(attempts) > 1 and is_block_error(message):
+                print(f"[job {job['id'][:8]}] Mit Cookies blockiert, neuer Versuch ohne Cookies.", flush=True)
+                job["phase"] = "retry"
+                job["progress"] = 0.0
+                continue
+
+            job["status"] = "error"
+            job["phase"] = "error"
+            job["error"] = friendly_error(message)
+            return
+        else:
             job["status"] = "error"
             job["phase"] = "error"
             job["error"] = friendly_error(message)
@@ -639,6 +737,23 @@ class Handler(BaseHTTPRequestHandler):
                     "rate_limit": RATE_LIMIT,
                 },
             )
+            return
+
+        if path == "/api/diagnostics":
+            query = parse_qs(urlparse(self.path).query)
+            target = (query.get("url") or [DIAG_DEFAULT_URL])[0]
+            target, error = validate_url(target)
+            if error:
+                self.send_error_json(400, error)
+                return
+            clients = (query.get("clients") or [""])[0].strip()
+            if not re.fullmatch(r"[A-Za-z0-9_,.:\-]{0,120}", clients):
+                self.send_error_json(400, "Ungültiger clients-Parameter.")
+                return
+            if active_jobs() >= MAX_CONCURRENT:
+                self.send_error_json(429, "Gerade läuft ein Download. Bitte gleich erneut versuchen.")
+                return
+            self.send_json(200, run_diagnostics(target, clients))
             return
 
         if path.startswith("/api/jobs/"):

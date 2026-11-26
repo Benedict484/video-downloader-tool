@@ -361,6 +361,8 @@
     } else if (job.phase === "convert") {
       setProgress(100);
       setStatus("Wird konvertiert …", "convert");
+    } else if (job.phase === "retry") {
+      setStatus("Zweiter Versuch ohne Cookies …", "retry");
     } else {
       setStatus("Wird heruntergeladen …", "download");
     }
