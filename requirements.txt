@@ -1,3 +1,4 @@
-# Nur für das Server-Deployment (Linux/Docker) nötig.
-# Lokal unter Windows werden die mitgelieferten .exe-Dateien benutzt.
-yt-dlp>=2025.1.1
+# Wichtig: [default] installiert die EJS-Challenge-Solver,
+# [deno] installiert die JavaScript-Laufzeit, die YouTube seit 2026 braucht.
+# Ohne diese Extras fehlen Formate bzw. Downloads schlagen fehl.
+yt-dlp[default,deno]>=2026.11.23

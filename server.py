@@ -84,6 +84,22 @@ def find_ffmpeg_dir() -> Path | None:
 
 YTDLP = find_ytdlp()
 FFMPEG_DIR = find_ffmpeg_dir()
+DENO_BIN = shutil.which("deno")
+
+
+def get_version(cmd: list[str] | None) -> str | None:
+    if not cmd:
+        return None
+    try:
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        output = (result.stdout or result.stderr or "").strip()
+        return output.splitlines()[0][:120] if output else None
+    except Exception:
+        return None
+
+
+YTDLP_VERSION = get_version([*YTDLP, "--version"]) if YTDLP else None
+DENO_VERSION = get_version([DENO_BIN, "--version"]) if DENO_BIN else None
 
 # Optional: Cookies für YouTube/Instagram usw. (z. B. auf einem Server nötig).
 COOKIES_FILE: Path | None = None
@@ -101,6 +117,8 @@ elif os.environ.get("YTDLP_COOKIES"):
         COOKIES_FILE = candidate
 
 YTDLP_PROXY = os.environ.get("YTDLP_PROXY", "").strip()
+YTDLP_EXTRACTOR_ARGS = os.environ.get("YTDLP_EXTRACTOR_ARGS", "").strip()
+YTDLP_SLEEP_REQUESTS = os.environ.get("YTDLP_SLEEP_REQUESTS", "1").strip()
 
 # --------------------------------------------------------------------------
 # Formate
@@ -291,6 +309,12 @@ def build_command(job: dict) -> list[str]:
         cmd += ["--cookies", str(COOKIES_FILE)]
     if YTDLP_PROXY:
         cmd += ["--proxy", YTDLP_PROXY]
+    if YTDLP_EXTRACTOR_ARGS:
+        cmd += ["--extractor-args", YTDLP_EXTRACTOR_ARGS]
+    if YTDLP_SLEEP_REQUESTS and YTDLP_SLEEP_REQUESTS != "0":
+        cmd += ["--sleep-requests", YTDLP_SLEEP_REQUESTS]
+    if DENO_BIN:
+        cmd += ["--js-runtimes", "deno"]
     cmd += format_args(job["format"], job["quality"])
     cmd.append(job["url"])
     return cmd
@@ -372,10 +396,11 @@ def run_job(job: dict) -> None:
             ):
                 job["phase"] = "convert"
                 job["progress"] = 100.0
-            if line.startswith("["):
-                last_lines.append(line)
-                if len(last_lines) > 25:
-                    last_lines.pop(0)
+            if "ERROR:" in line or line.startswith("WARNING:"):
+                print(f"[job {job['id'][:8]}] {line}", flush=True)
+            last_lines.append(line)
+            if len(last_lines) > 40:
+                last_lines.pop(0)
 
         returncode = proc.wait()
         job["process"] = None
@@ -542,6 +567,8 @@ class Handler(BaseHTTPRequestHandler):
                 {
                     "ok": YTDLP is not None,
                     "ytdlp": YTDLP[0] if YTDLP else None,
+                    "ytdlp_version": YTDLP_VERSION,
+                    "deno": DENO_VERSION,
                     "ffmpeg": str(FFMPEG_DIR) if FFMPEG_DIR else None,
                     "active_jobs": active_jobs(),
                     "max_concurrent": MAX_CONCURRENT,
@@ -754,7 +781,8 @@ def main() -> None:
         sys.exit(1)
 
     print("Video Downloader Tool")
-    print(f"  yt-dlp:  {' '.join(YTDLP)}")
+    print(f"  yt-dlp:  {' '.join(YTDLP)} ({YTDLP_VERSION or 'unbekannt'})")
+    print(f"  deno:    {DENO_VERSION or 'nicht gefunden'}")
     print(f"  ffmpeg:  {FFMPEG_DIR or 'nicht gefunden'}")
     print(f"  Cookies: {'gesetzt' if COOKIES_FILE else 'keine'}")
     print(f"  Lokal:   http://localhost:{PORT}")
