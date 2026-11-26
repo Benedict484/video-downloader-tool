@@ -1,0 +1,19 @@
+services:
+  - type: web
+    name: video-downloader-tool
+    runtime: docker
+    plan: free
+    # Optional: deutsche Region (ohne Angabe wird Oregon verwendet)
+    # region: frankfurt
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    envVars:
+      - key: MAX_CONCURRENT
+        value: "1"
+      - key: MAX_FILE_SIZE
+        value: "300M"
+      - key: JOB_TTL
+        value: "21600"
+      # Optional: nur nötig, wenn das Frontend auf Netlify läuft
+      # - key: ALLOWED_ORIGINS
+      #   value: "https://deine-seite.netlify.app"

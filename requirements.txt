@@ -1,0 +1,3 @@
+# Nur für das Server-Deployment (Linux/Docker) nötig.
+# Lokal unter Windows werden die mitgelieferten .exe-Dateien benutzt.
+yt-dlp>=2025.1.1
