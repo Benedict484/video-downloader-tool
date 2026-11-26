@@ -103,18 +103,64 @@ DENO_VERSION = get_version([DENO_BIN, "--version"]) if DENO_BIN else None
 
 # Optional: Cookies für YouTube/Instagram usw. (z. B. auf einem Server nötig).
 COOKIES_FILE: Path | None = None
-_cookies_b64 = os.environ.get("YTDLP_COOKIES_B64", "").strip()
-if _cookies_b64:
+COOKIE_INFO: dict[str, object] = {"set": False, "youtube": 0}
+
+
+def looks_like_cookies(raw: bytes) -> bool:
+    return b"# Netscape HTTP Cookie File" in raw or b"\t" in raw
+
+
+def write_cookies(raw: bytes) -> Path | None:
+    if not raw or not looks_like_cookies(raw):
+        return None
+    target = ROOT / ".cookies.txt"
     try:
-        COOKIES_FILE = ROOT / ".cookies.txt"
-        COOKIES_FILE.write_bytes(base64.b64decode(_cookies_b64))
+        target.write_bytes(raw)
     except Exception as exc:  # noqa: BLE001
         print(f"[warn] Cookies konnten nicht geschrieben werden: {exc}")
-        COOKIES_FILE = None
+        return None
+    return target
+
+
+def count_youtube_cookies(path: Path) -> int:
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except Exception:
+        return 0
+    count = 0
+    for line in text.splitlines():
+        if not line.strip() or line.startswith("#"):
+            continue
+        domain = line.split("\t")[0].lower()
+        if "youtube" in domain or domain.endswith("google.com"):
+            count += 1
+    return count
+
+
+_cookies_env = os.environ.get("YTDLP_COOKIES_B64", "").strip()
+if _cookies_env:
+    decoded = b""
+    try:
+        decoded = base64.b64decode(re.sub(r"\s+", "", _cookies_env), validate=True)
+    except Exception:  # noqa: BLE001
+        decoded = b""
+    # Base64 bevorzugen; rohen Netscape-Text als Komfort akzeptieren.
+    for candidate in (decoded, _cookies_env.encode("utf-8")):
+        COOKIES_FILE = write_cookies(candidate)
+        if COOKIES_FILE:
+            break
+    if COOKIES_FILE is None:
+        print("[warn] YTDLP_COOKIES_B64 ist weder gueltiges Base64 noch eine Netscape-Cookies-Datei.")
 elif os.environ.get("YTDLP_COOKIES"):
     candidate = Path(os.environ["YTDLP_COOKIES"]).expanduser()
     if candidate.is_file():
         COOKIES_FILE = candidate
+
+if COOKIES_FILE:
+    _count = count_youtube_cookies(COOKIES_FILE)
+    COOKIE_INFO = {"set": True, "youtube": _count}
+    if _count == 0:
+        print("[warn] Cookie-Datei enthaelt keine youtube.com-Cookies (falsche Datei exportiert?)")
 
 YTDLP_PROXY = os.environ.get("YTDLP_PROXY", "").strip()
 YTDLP_EXTRACTOR_ARGS = os.environ.get("YTDLP_EXTRACTOR_ARGS", "").strip()
@@ -213,10 +259,25 @@ def validate_url(raw: str) -> tuple[str | None, str | None]:
 def friendly_error(text: str) -> str:
     cleaned = ANSI_RE.sub("", text or "").strip()
     low = cleaned.lower()
-    if "sign in to confirm" in low or "confirm you" in low and "bot" in low:
+    blocked = (
+        "sign in to confirm" in low
+        or ("confirm you" in low and "bot" in low)
+        or "failed to extract any player response" in low
+        or ("unable to extract" in low and "player" in low)
+        or "no video formats found" in low
+        or "po token" in low
+        or "not a bot" in low
+    )
+    if blocked:
+        if COOKIES_FILE:
+            return (
+                "Der Anbieter blockiert diesen Server weiterhin. Die hinterlegten Cookies sind "
+                "vermutlich abgelaufen – bitte neu exportieren und YTDLP_COOKIES_B64 aktualisieren."
+            )
         return (
-            "Der Anbieter blockiert diesen Server (Bot-Schutz). "
-            "Bitte lokal starten oder auf dem Server Cookies hinterlegen."
+            "Der Anbieter blockiert diesen Server (Bot-Schutz, keine Cookies hinterlegt). "
+            "Bitte YouTube-Cookies als YTDLP_COOKIES_B64 in Render hinterlegen – "
+            "Anleitung: ANLEITUNG.md, Abschnitt 5.2."
         )
     if "private video" in low:
         return "Das Video ist privat."
@@ -569,6 +630,7 @@ class Handler(BaseHTTPRequestHandler):
                     "ytdlp": YTDLP[0] if YTDLP else None,
                     "ytdlp_version": YTDLP_VERSION,
                     "deno": DENO_VERSION,
+                    "cookies": COOKIE_INFO,
                     "ffmpeg": str(FFMPEG_DIR) if FFMPEG_DIR else None,
                     "active_jobs": active_jobs(),
                     "max_concurrent": MAX_CONCURRENT,
@@ -784,7 +846,11 @@ def main() -> None:
     print(f"  yt-dlp:  {' '.join(YTDLP)} ({YTDLP_VERSION or 'unbekannt'})")
     print(f"  deno:    {DENO_VERSION or 'nicht gefunden'}")
     print(f"  ffmpeg:  {FFMPEG_DIR or 'nicht gefunden'}")
-    print(f"  Cookies: {'gesetzt' if COOKIES_FILE else 'keine'}")
+    if COOKIES_FILE:
+        cookie_label = "gesetzt ({} YouTube-Cookies)".format(COOKIE_INFO["youtube"])
+    else:
+        cookie_label = "keine"
+    print(f"  Cookies: {cookie_label}")
     print(f"  Lokal:   http://localhost:{PORT}")
 
     # Alte Downloads beim Start entfernen
