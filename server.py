@@ -343,15 +343,11 @@ def friendly_error(text: str) -> str:
     cleaned = ANSI_RE.sub("", text or "").strip()
     low = cleaned.lower()
     if is_block_error(cleaned):
-        if COOKIES_FILE:
-            return (
-                "Der Anbieter blockiert diesen Server weiterhin. Die hinterlegten Cookies sind "
-                "vermutlich abgelaufen – bitte neu exportieren und YTDLP_COOKIES_B64 aktualisieren."
-            )
         return (
-            "Der Anbieter blockiert diesen Server (Bot-Schutz, keine Cookies hinterlegt). "
-            "Bitte YouTube-Cookies als YTDLP_COOKIES_B64 in Render hinterlegen – "
-            "Anleitung: ANLEITUNG.md, Abschnitt 5.2."
+            "YouTube blockiert diesen Server (Bot-Schutz durch die Rechenzentrums-IP). "
+            "Der Link selbst ist in Ordnung. Auf einem Cloud-Hoster hilft nur eine Wohn-IP "
+            "(YTDLP_PROXY) – Cookies werden dabei von YouTube entwertet. "
+            "Details: ANLEITUNG.md, Abschnitt 5.3."
         )
     if "private video" in low:
         return "Das Video ist privat."
