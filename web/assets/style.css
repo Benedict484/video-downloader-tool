@@ -98,6 +98,90 @@ body {
   width: min(620px, 100%);
 }
 
+/* ----- Server-Status --------------------------------------------------- */
+
+.server-status {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px 10px;
+  max-width: 100%;
+  margin: clamp(1rem, 3.2vh, 1.6rem) auto 0;
+  padding: 9px 17px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 0.86rem;
+  line-height: 1.35;
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+}
+
+.status-dot {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--muted);
+  box-shadow: 0 0 0 4px rgba(255, 255, 255, 0.06);
+  transition: background-color 200ms ease, box-shadow 200ms ease;
+}
+
+.server-status[data-state="online"] .status-dot {
+  background: var(--success);
+  box-shadow: 0 0 0 4px rgba(110, 231, 183, 0.16);
+}
+
+.server-status[data-state="warn"] .status-dot {
+  background: #fbbf24;
+  box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.16);
+}
+
+.server-status[data-state="offline"] .status-dot {
+  background: var(--danger);
+  box-shadow: 0 0 0 4px rgba(255, 154, 154, 0.16);
+}
+
+.status-main {
+  color: var(--text);
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.status-count {
+  margin-left: 6px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.status-sub {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.status-sub:empty {
+  display: none;
+}
+
+.server-notice {
+  width: fit-content;
+  max-width: min(620px, 100%);
+  margin: 12px auto 0;
+  padding: 10px 16px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 12px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 0.9rem;
+  line-height: 1.45;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
 .field {
   display: flex;
   align-items: center;

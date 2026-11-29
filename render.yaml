@@ -3,7 +3,11 @@ services:
     name: video-downloader-tool
     runtime: docker
     plan: free
-    # Optional: deutsche Region (ohne Angabe wird Oregon verwendet)
+    # Region: Oregon (Standard) ist bei YouTube stark gesperrt.
+    # Frankfurt ist oft weniger belastet – siehe ANLEITUNG.md, Abschnitt 5.3.
+    # Achtung: Die Region lässt sich bei Render nachträglich NICHT ändern.
+    # Für Frankfurt einen neuen Web Service anlegen (Region: frankfurt) und
+    # dort diese Zeile aktivieren bzw. die Region im Dashboard auswählen.
     # region: frankfurt
     dockerfilePath: ./Dockerfile
     healthCheckPath: /api/health
@@ -14,6 +18,14 @@ services:
         value: "300M"
       - key: JOB_TTL
         value: "21600"
+      # Tokens für Laptop-Agent und Fernsteuerung.
+      # sync: false = der Wert wird NICHT aus dieser Datei gelesen, sondern
+      # beim Anlegen/Sync im Render-Dashboard eingegeben (Werte siehe
+      # ZUGANGSDATEN-video-downloader.txt).
+      - key: AGENT_TOKEN
+        sync: false
+      - key: ADMIN_TOKEN
+        sync: false
       # Optional: nur nötig, wenn das Frontend auf Netlify läuft
       # - key: ALLOWED_ORIGINS
       #   value: "https://deine-seite.netlify.app"

@@ -12,6 +12,7 @@ Dann:   http://localhost:8000
 from __future__ import annotations
 
 import base64
+import hmac
 import ipaddress
 import json
 import mimetypes
@@ -177,6 +178,131 @@ YTDLP_EXTRACTOR_ARGS = os.environ.get("YTDLP_EXTRACTOR_ARGS", "").strip()
 YTDLP_SLEEP_REQUESTS = os.environ.get("YTDLP_SLEEP_REQUESTS", "1").strip()
 
 # --------------------------------------------------------------------------
+# Download-Agent auf dem eigenen Rechner (Wohn-IP)
+# --------------------------------------------------------------------------
+
+AGENT_TOKEN = os.environ.get("AGENT_TOKEN", "").strip()
+ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "").strip()
+AGENT_TIMEOUT = int(os.environ.get("AGENT_TIMEOUT", "30"))  # Sekunden ohne Poll = offline
+AGENT_JOB_TIMEOUT = int(os.environ.get("AGENT_JOB_TIMEOUT", "180"))
+
+DATA_DIR = ROOT / "data"
+STATE_FILE = DATA_DIR / "state.json"
+
+STATE_LOCK = threading.Lock()
+AGENT_STATE: dict[str, object] = {
+    "last_seen": 0.0,
+    "hostname": None,
+    "version": None,
+    "state": "unknown",  # running | stopped | restarting | powering_off
+    "ytdlp_version": None,
+    "platform": None,
+    "message": "",
+}
+SCHEDULE: dict[str, object] = {
+    "id": None,
+    "action": None,  # shutdown | restart | start | poweroff | reboot
+    "at": None,
+    "message": "",
+    "created": None,
+}
+LAST_EVENT: dict[str, object] = {"text": "", "at": None, "action": None}
+
+SCHEDULE_ACTIONS = {"shutdown", "restart", "start", "poweroff", "reboot"}
+
+
+def save_state() -> None:
+    """Speichert Zeitplan/Status, damit ein Neustart von Render nichts vergisst."""
+    try:
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        payload = {"schedule": SCHEDULE, "last_event": LAST_EVENT, "agent": AGENT_STATE}
+        tmp = STATE_FILE.with_suffix(".tmp")
+        tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
+        tmp.replace(STATE_FILE)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[warn] Status konnte nicht gespeichert werden: {exc}")
+
+
+def load_state() -> None:
+    try:
+        if not STATE_FILE.is_file():
+            return
+        data = json.loads(STATE_FILE.read_text(encoding="utf-8"))
+        schedule = data.get("schedule") or {}
+        if isinstance(schedule, dict) and schedule.get("action") in SCHEDULE_ACTIONS:
+            SCHEDULE.update(schedule)
+        event = data.get("last_event") or {}
+        if isinstance(event, dict):
+            LAST_EVENT.update(event)
+        agent = data.get("agent") or {}
+        if isinstance(agent, dict):
+            for key in ("hostname", "version", "state", "ytdlp_version", "platform", "message"):
+                if agent.get(key) is not None:
+                    AGENT_STATE[key] = agent[key]
+    except Exception as exc:  # noqa: BLE001
+        print(f"[warn] Status konnte nicht geladen werden: {exc}")
+
+
+def agent_online() -> bool:
+    return bool(AGENT_STATE["last_seen"]) and (time.time() - float(AGENT_STATE["last_seen"])) < AGENT_TIMEOUT
+
+
+def schedule_active() -> bool:
+    return SCHEDULE["action"] in SCHEDULE_ACTIONS and SCHEDULE["at"] is not None
+
+
+def clear_schedule() -> None:
+    SCHEDULE.update({"id": None, "action": None, "at": None, "message": "", "created": None})
+
+
+def parse_size(value: str) -> int | None:
+    match = re.fullmatch(r"\s*(\d+(?:\.\d+)?)\s*([KMG]?)B?\s*", value or "", re.IGNORECASE)
+    if not match:
+        return None
+    number = float(match.group(1))
+    unit = match.group(2).upper()
+    factor = {"": 1, "K": 1024, "M": 1024**2, "G": 1024**3}[unit]
+    return int(number * factor)
+
+
+MAX_FILE_BYTES = parse_size(MAX_FILE_SIZE) or (300 * 1024**2)
+
+
+def is_youtube_url(url: str) -> bool:
+    host = (urlparse(url).hostname or "").lower()
+    return host in {"youtu.be", "youtube.com", "m.youtube.com", "music.youtube.com"} or host.endswith(
+        (".youtube.com", ".youtu.be")
+    )
+
+
+def status_payload() -> dict:
+    now = time.time()
+    online = agent_online()
+    agent_state = str(AGENT_STATE["state"] or "unknown")
+    schedule = None
+    if schedule_active():
+        at = float(SCHEDULE["at"])
+        schedule = {
+            "id": SCHEDULE["id"],
+            "action": SCHEDULE["action"],
+            "at": at,
+            "seconds_left": max(0, int(round(at - now))),
+            "message": SCHEDULE["message"] or "",
+        }
+    return {
+        "online": online,
+        "state": agent_state if online else "offline",
+        "hostname": AGENT_STATE["hostname"],
+        "ytdlp_version": AGENT_STATE["ytdlp_version"],
+        "last_seen": AGENT_STATE["last_seen"] or None,
+        "schedule": schedule,
+        "last_event": LAST_EVENT if LAST_EVENT.get("text") else None,
+        "server_time": now,
+        "agent_configured": bool(AGENT_TOKEN),
+    }
+
+
+# --------------------------------------------------------------------------
 # Formate
 # --------------------------------------------------------------------------
 
@@ -339,10 +465,16 @@ def is_block_error(text: str) -> bool:
     )
 
 
-def friendly_error(text: str) -> str:
+def friendly_error(text: str, where: str = "cloud") -> str:
     cleaned = ANSI_RE.sub("", text or "").strip()
     low = cleaned.lower()
     if is_block_error(cleaned):
+        if where == "agent":
+            return (
+                "YouTube verlangt für dieses Video eine Anmeldung (Bot-Schutz). "
+                "Bitte auf dem Laptop eine Cookies-Datei hinterlegen – Anleitung: "
+                "ANLEITUNG.md, Abschnitt 6.3."
+            )
         return (
             "YouTube blockiert diesen Server (Bot-Schutz durch die Rechenzentrums-IP). "
             "Der Link selbst ist in Ordnung. Auf einem Cloud-Hoster hilft nur eine Wohn-IP "
@@ -394,8 +526,24 @@ def cleanup_finished_jobs() -> None:
 
 def cleanup_worker() -> None:
     while True:
-        time.sleep(600)
+        time.sleep(30)
         cleanup_finished_jobs()
+        reap_stale_agent_jobs()
+
+
+def reap_stale_agent_jobs() -> None:
+    """Jobs, die ein Agent übernommen hat, aber nicht mehr meldet, sauber beenden."""
+    now = time.time()
+    with JOBS_LOCK:
+        for job in JOBS.values():
+            if job.get("runner") != "agent" or job["status"] not in ("queued", "running"):
+                continue
+            last = max(float(job.get("updated") or 0), float(job.get("assigned") or 0))
+            if last and now - last > AGENT_JOB_TIMEOUT:
+                job["status"] = "error"
+                job["phase"] = "error"
+                job["error"] = "Der Download-Server hat die Verbindung verloren. Bitte erneut versuchen."
+                job["updated"] = now
 
 
 def pick_output_file(job_dir: Path) -> Path | None:
@@ -607,7 +755,7 @@ def run_job(job: dict) -> None:
         SEMAPHORE.release()
 
 
-def create_job(url: str, fmt: str, quality: str) -> dict:
+def create_job(url: str, fmt: str, quality: str, runner: str = "local") -> dict:
     cleanup_finished_jobs()
     jid = uuid.uuid4().hex
     job_dir = DOWNLOAD_DIR / jid
@@ -627,12 +775,47 @@ def create_job(url: str, fmt: str, quality: str) -> dict:
         "filepath": None,
         "process": None,
         "canceled": False,
+        "runner": runner,
+        "assigned": 0.0,
+        "updated": time.time(),
     }
     with JOBS_LOCK:
         JOBS[jid] = job
-    thread = threading.Thread(target=run_job, args=(job,), daemon=True)
-    thread.start()
+    if runner == "local":
+        thread = threading.Thread(target=run_job, args=(job,), daemon=True)
+        thread.start()
     return job
+
+
+def next_agent_job() -> dict | None:
+    """Ältesten wartenden Auftrag an den Agent geben (immer nur einen)."""
+    now = time.time()
+    with JOBS_LOCK:
+        candidates = sorted(
+            (
+                job
+                for job in JOBS.values()
+                if job.get("runner") == "agent"
+                and job["status"] == "queued"
+                and not job["canceled"]
+                and not job.get("assigned")
+            ),
+            key=lambda j: j["created"],
+        )
+        if not candidates:
+            return None
+        job = candidates[0]
+        job["assigned"] = now
+        job["updated"] = now
+        return {
+            "id": job["id"],
+            "url": job["url"],
+            "format": job["format"],
+            "quality": job["quality"],
+            "max_file_size": MAX_FILE_SIZE,
+            "max_bytes": MAX_FILE_BYTES,
+        }
+
 
 
 def public_job(job: dict) -> dict:
@@ -644,6 +827,29 @@ def public_job(job: dict) -> dict:
         "filename": job["filename"],
         "error": job["error"],
     }
+
+
+def safe_filename(raw: str) -> str:
+    name = Path(unquote(raw or "")).name
+    name = re.sub(r"[\x00-\x1f<>:\"/\\|?*]", "_", name).strip(" .")
+    if not name:
+        return "download"
+    if len(name) > 180:
+        stem = Path(name).stem[:150]
+        name = f"{stem}{Path(name).suffix[:20]}"
+    return name
+
+
+def event_text(action: str, message: str) -> str:
+    base = {
+        "shutdown": "Server wurde ausgeschaltet.",
+        "restart": "Server wurde neu gestartet.",
+        "start": "Server wurde gestartet.",
+        "poweroff": "Laptop wurde heruntergefahren.",
+        "reboot": "Laptop wurde neu gestartet.",
+    }.get(action, "Aktion ausgeführt.")
+    message = (message or "").strip()
+    return f"{base} {message}".strip()
 
 
 # --------------------------------------------------------------------------
@@ -705,6 +911,282 @@ class Handler(BaseHTTPRequestHandler):
             return forwarded.split(",")[0].strip()
         return self.client_address[0]
 
+    # ----- Agent / Admin ---------------------------------------------------
+
+    def token_ok(self, header: str, expected: str) -> bool:
+        if not expected:
+            return False
+        return hmac.compare_digest(self.headers.get(header, ""), expected)
+
+    def require_agent(self) -> bool:
+        if not AGENT_TOKEN:
+            self.send_error_json(503, "Agent ist auf dem Server nicht eingerichtet (AGENT_TOKEN fehlt).")
+            return False
+        if not self.token_ok("X-Agent-Token", AGENT_TOKEN):
+            self.send_error_json(401, "Agent-Token ungültig.")
+            return False
+        return True
+
+    def require_admin(self) -> bool:
+        if not ADMIN_TOKEN:
+            self.send_error_json(503, "Admin ist auf dem Server nicht eingerichtet (ADMIN_TOKEN fehlt).")
+            return False
+        if not self.token_ok("X-Admin-Token", ADMIN_TOKEN):
+            self.send_error_json(401, "Admin-Token ungültig.")
+            return False
+        return True
+
+    def handle_agent_poll(self) -> None:
+        try:
+            data = self.read_json()
+        except (ValueError, json.JSONDecodeError):
+            data = {}
+        now = time.time()
+        with STATE_LOCK:
+            AGENT_STATE["last_seen"] = now
+            for key in ("hostname", "version", "ytdlp_version", "platform", "message"):
+                if data.get(key) is not None:
+                    AGENT_STATE[key] = str(data[key])[:160]
+            state = str(data.get("state") or "").lower()
+            if state in ("running", "stopped", "restarting", "powering_off"):
+                AGENT_STATE["state"] = state
+            done_id = str(data.get("schedule_done") or "")
+            if done_id and SCHEDULE.get("id") == done_id:
+                action = str(SCHEDULE.get("action") or "")
+                message = str(SCHEDULE.get("message") or "")
+                clear_schedule()
+                LAST_EVENT.update({"text": event_text(action, message), "at": now, "action": action})
+                save_state()
+            current_state = str(AGENT_STATE["state"])
+            schedule = status_payload()["schedule"]
+        job = None
+        if current_state == "running" and not schedule:
+            job = next_agent_job()
+        self.send_json(
+            200,
+            {
+                "ok": True,
+                "server_time": now,
+                "state": current_state,
+                "schedule": schedule,
+                "job": job,
+            },
+        )
+
+    def handle_agent_state(self) -> None:
+        try:
+            data = self.read_json()
+        except (ValueError, json.JSONDecodeError) as exc:
+            self.send_error_json(400, f"Ungültige Anfrage: {exc}")
+            return
+        now = time.time()
+        with STATE_LOCK:
+            AGENT_STATE["last_seen"] = now
+            state = str(data.get("state") or "").lower()
+            if state in ("running", "stopped", "restarting", "powering_off"):
+                AGENT_STATE["state"] = state
+            if data.get("message") is not None:
+                AGENT_STATE["message"] = str(data["message"])[:160]
+            done_id = str(data.get("schedule_done") or "")
+            if done_id and SCHEDULE.get("id") == done_id:
+                action = str(SCHEDULE.get("action") or "")
+                message = str(SCHEDULE.get("message") or "")
+                clear_schedule()
+                LAST_EVENT.update({"text": event_text(action, message), "at": now, "action": action})
+                save_state()
+        self.send_json(200, {"ok": True, "status": status_payload()})
+
+    def handle_agent_progress(self, jid: str) -> None:
+        job = JOBS.get(jid)
+        if not job or job.get("runner") != "agent":
+            self.send_error_json(404, "Auftrag nicht gefunden.")
+            return
+        try:
+            data = self.read_json()
+        except (ValueError, json.JSONDecodeError) as exc:
+            self.send_error_json(400, f"Ungültige Anfrage: {exc}")
+            return
+        phase = str(data.get("phase") or "download").lower()
+        if phase in ("queued", "download", "convert", "upload"):
+            job["phase"] = phase
+        try:
+            job["progress"] = max(0.0, min(100.0, float(data.get("progress") or 0)))
+        except (TypeError, ValueError):
+            pass
+        if data.get("filename"):
+            job["filename"] = safe_filename(str(data["filename"]))
+        if job["status"] == "queued":
+            job["status"] = "running"
+        job["updated"] = time.time()
+        self.send_json(200, {"ok": True, "canceled": bool(job["canceled"])})
+
+    def handle_agent_fail(self, jid: str) -> None:
+        job = JOBS.get(jid)
+        if not job or job.get("runner") != "agent":
+            self.send_error_json(404, "Auftrag nicht gefunden.")
+            return
+        try:
+            data = self.read_json()
+        except (ValueError, json.JSONDecodeError):
+            data = {}
+        message = str(data.get("error") or "Unbekannter Fehler beim Herunterladen.")
+        if job["canceled"] or data.get("canceled"):
+            # Der Nutzer (oder das Ausschalten) hat den Auftrag abgebrochen.
+            job["status"] = "canceled"
+            job["phase"] = "canceled"
+        else:
+            job["status"] = "error"
+            job["phase"] = "error"
+            job["error"] = friendly_error(message, where="agent")
+        job["updated"] = time.time()
+        self.send_json(200, {"ok": True})
+
+    def handle_agent_upload(self, jid: str) -> None:
+        job = JOBS.get(jid)
+        if not job or job.get("runner") != "agent":
+            self.send_error_json(404, "Auftrag nicht gefunden.")
+            return
+        if job["status"] in ("done", "canceled"):
+            self.send_error_json(409, "Auftrag ist bereits abgeschlossen.")
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            length = 0
+        if length <= 0:
+            self.send_error_json(400, "Leere Datei.")
+            return
+        if length > MAX_FILE_BYTES + 8 * 1024 * 1024:
+            self.send_error_json(413, "Die Datei ist zu groß.")
+            return
+        name = safe_filename(self.headers.get("X-Filename", "download"))
+        job_dir = Path(job["dir"])
+        job_dir.mkdir(parents=True, exist_ok=True)
+        target = job_dir / name
+        remaining = length
+        last_touch = time.time()
+        try:
+            with target.open("wb") as fh:
+                while remaining > 0:
+                    chunk = self.rfile.read(min(256 * 1024, remaining))
+                    if not chunk:
+                        break
+                    fh.write(chunk)
+                    remaining -= len(chunk)
+                    if time.time() - last_touch > 5:
+                        # Lebenszeichen, damit der Reaper einen langen Upload
+                        # auf langsamen Leitungen nicht als Fehler wertet.
+                        job["updated"] = time.time()
+                        last_touch = time.time()
+        except OSError as exc:  # noqa: BLE001
+            self.send_error_json(500, f"Datei konnte nicht gespeichert werden: {exc}")
+            return
+        if remaining > 0 or not target.is_file() or target.stat().st_size == 0:
+            try:
+                target.unlink()
+            except OSError:
+                pass
+            self.send_error_json(400, "Übertragung unvollständig.")
+            return
+        job["filename"] = target.name
+        job["filepath"] = str(target)
+        job["progress"] = 100.0
+        job["phase"] = "done"
+        job["status"] = "done"
+        job["updated"] = time.time()
+        self.send_json(200, {"ok": True, "filename": target.name})
+
+    def handle_admin_command(self) -> None:
+        try:
+            data = self.read_json()
+        except (ValueError, json.JSONDecodeError) as exc:
+            self.send_error_json(400, f"Ungültige Anfrage: {exc}")
+            return
+        command = str(data.get("command") or "").strip().lower()
+        message = str(data.get("message") or "").strip()[:200]
+        try:
+            minutes = float(data.get("minutes") or 0)
+        except (TypeError, ValueError):
+            minutes = 0.0
+        minutes = max(0.0, min(minutes, 24 * 60))
+        now = time.time()
+
+        if command == "cancel":
+            with STATE_LOCK:
+                clear_schedule()
+                LAST_EVENT.update({"text": "Geplante Aktion wurde abgebrochen.", "at": now, "action": "cancel"})
+                save_state()
+            self.send_json(200, {"ok": True, "status": status_payload()})
+            return
+
+        if command not in SCHEDULE_ACTIONS:
+            self.send_error_json(400, "Unbekannter Befehl.")
+            return
+
+        if not agent_online():
+            self.send_error_json(
+                409,
+                "Der Download-Server (Laptop) ist nicht erreichbar. Bitte den Agent auf dem Laptop starten.",
+            )
+            return
+
+        if command == "start" and str(AGENT_STATE["state"]) not in ("stopped", "running"):
+            self.send_error_json(409, "Der Server ist gerade nicht in einem startbaren Zustand.")
+            return
+
+        with STATE_LOCK:
+            SCHEDULE.update(
+                {
+                    "id": uuid.uuid4().hex,
+                    "action": command,
+                    "at": now + (0 if command == "start" else minutes * 60),
+                    "message": message,
+                    "created": now,
+                }
+            )
+            save_state()
+            schedule = dict(SCHEDULE)
+        self.send_json(200, {"ok": True, "schedule": status_payload()["schedule"], "action": schedule["action"]})
+
+    def handle_admin_state(self) -> None:
+        jobs = []
+        with JOBS_LOCK:
+            for job in sorted(JOBS.values(), key=lambda j: j["created"], reverse=True)[:20]:
+                jobs.append(
+                    {
+                        "id": job["id"],
+                        "status": job["status"],
+                        "phase": job["phase"],
+                        "progress": round(float(job["progress"]), 1),
+                        "runner": job.get("runner", "local"),
+                        "filename": job["filename"],
+                        "error": job["error"],
+                        "url": job["url"][:120],
+                    }
+                )
+        payload = status_payload()
+        payload.update(
+            {
+                "jobs": jobs,
+                "queue": sum(1 for j in JOBS.values() if j["status"] in ("queued", "running")),
+                "agent": {
+                    "online": agent_online(),
+                    "state": AGENT_STATE["state"],
+                    "hostname": AGENT_STATE["hostname"],
+                    "version": AGENT_STATE["version"],
+                    "ytdlp_version": AGENT_STATE["ytdlp_version"],
+                    "platform": AGENT_STATE["platform"],
+                    "last_seen": AGENT_STATE["last_seen"] or None,
+                },
+                "limits": {
+                    "max_concurrent": MAX_CONCURRENT,
+                    "max_file_size": MAX_FILE_SIZE,
+                    "rate_limit": RATE_LIMIT,
+                },
+            }
+        )
+        self.send_json(200, payload)
+
     # ----- Methoden --------------------------------------------------------
 
     def do_OPTIONS(self) -> None:  # noqa: N802
@@ -752,6 +1234,16 @@ class Handler(BaseHTTPRequestHandler):
             self.send_json(200, run_diagnostics(target, clients))
             return
 
+        if path == "/api/status":
+            self.send_json(200, status_payload())
+            return
+
+        if path == "/api/admin/state":
+            if not self.require_admin():
+                return
+            self.handle_admin_state()
+            return
+
         if path.startswith("/api/jobs/"):
             jid = path[len("/api/jobs/"):].strip("/")
             job = JOBS.get(jid)
@@ -773,6 +1265,42 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_POST(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
+
+        if path == "/api/agent/poll":
+            if not self.require_agent():
+                return
+            self.handle_agent_poll()
+            return
+
+        if path == "/api/agent/state":
+            if not self.require_agent():
+                return
+            self.handle_agent_state()
+            return
+
+        if path.startswith("/api/agent/job/"):
+            if not self.require_agent():
+                return
+            rest = path[len("/api/agent/job/"):].strip("/")
+            jid, _, action = rest.partition("/")
+            if not jid or not action:
+                self.send_error_json(404, "Nicht gefunden.")
+                return
+            if action == "progress":
+                self.handle_agent_progress(jid)
+            elif action == "fail":
+                self.handle_agent_fail(jid)
+            elif action == "upload":
+                self.handle_agent_upload(jid)
+            else:
+                self.send_error_json(404, "Nicht gefunden.")
+            return
+
+        if path == "/api/admin/command":
+            if not self.require_admin():
+                return
+            self.handle_admin_command()
+            return
 
         if path != "/api/jobs":
             self.send_error_json(404, "Nicht gefunden.")
@@ -813,7 +1341,15 @@ class Handler(BaseHTTPRequestHandler):
         elif quality not in MP4_HEIGHTS:
             quality = "best"
 
-        job = create_job(url, fmt, quality)
+        agent_ready = agent_online() and str(AGENT_STATE["state"]) == "running"
+        if not agent_ready and is_youtube_url(url):
+            self.send_error_json(
+                503,
+                "Der Download-Server (Laptop) ist ausgeschaltet. YouTube ist nur darüber erreichbar.",
+            )
+            return
+
+        job = create_job(url, fmt, quality, runner="agent" if agent_ready else "local")
         self.send_json(
             202,
             {
@@ -962,7 +1498,13 @@ def main() -> None:
     else:
         cookie_label = "keine"
     print(f"  Cookies: {cookie_label}")
+    print(f"  Agent:   {'Token gesetzt' if AGENT_TOKEN else 'kein AGENT_TOKEN (Laptop-Modus aus)'}")
+    print(f"  Admin:   {'Token gesetzt' if ADMIN_TOKEN else 'kein ADMIN_TOKEN (Fernsteuerung aus)'}")
     print(f"  Lokal:   http://localhost:{PORT}")
+
+    load_state()
+    if schedule_active():
+        print(f"  Plan:    {SCHEDULE['action']} in {max(0, int(float(SCHEDULE['at']) - time.time()))} s")
 
     # Alte Downloads beim Start entfernen
     for entry in DOWNLOAD_DIR.iterdir():

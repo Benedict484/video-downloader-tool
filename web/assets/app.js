@@ -33,6 +33,21 @@
   const retryButton = document.getElementById("retry-btn");
   const errorCloseButton = document.getElementById("error-close-btn");
 
+  const serverStatus = document.getElementById("server-status");
+  const statusLabel = document.getElementById("status-label");
+  const statusCount = document.getElementById("status-count");
+  const statusSub = document.getElementById("status-sub");
+  const serverNotice = document.getElementById("server-notice");
+
+  let statusData = null;
+  let statusOffset = 0;
+  let statusFetchedAt = 0;
+  let statusFailures = 0;
+  let statusTimer = 0;
+  let tickTimer = 0;
+  let lastLabel = "";
+  let lastSub = "";
+
   let currentUrl = "";
   let linkLogPromise = null;
   let jobId = null;
@@ -137,6 +152,177 @@
   }
 
   /* ------------------------------------------------------------------ */
+  /* Server-Status (Laptop erreichbar? Geplante Aktion?)                */
+  /* ------------------------------------------------------------------ */
+
+  const ACTION_LABELS = {
+    shutdown: "Ausschalten",
+    restart: "Neustart",
+    start: "Starten",
+    poweroff: "Herunterfahren",
+    reboot: "Neustart",
+  };
+
+  function isYouTubeUrl(raw) {
+    try {
+      const host = new URL(raw).hostname.toLowerCase();
+      return (
+        host === "youtu.be" ||
+        host === "youtube.com" ||
+        host.endsWith(".youtube.com") ||
+        host.endsWith(".youtu.be")
+      );
+    } catch {
+      return false;
+    }
+  }
+
+  function youtubeReady() {
+    return Boolean(statusData && statusData.online && statusData.state === "running" && !statusData.schedule);
+  }
+
+  function formatDuration(totalSeconds) {
+    const seconds = Math.max(0, Math.round(Number(totalSeconds) || 0));
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    const rest = seconds % 60;
+    if (hours > 0) {
+      return `${hours}:${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}`;
+    }
+    return `${minutes}:${String(rest).padStart(2, "0")}`;
+  }
+
+  function scheduleSecondsLeft() {
+    const schedule = statusData && statusData.schedule;
+    if (!schedule) return null;
+    if (typeof schedule.at === "number" && schedule.at > 0) {
+      return Math.max(0, Math.round((schedule.at * 1000 - (Date.now() + statusOffset)) / 1000));
+    }
+    return Math.max(0, Math.round(Number(schedule.seconds_left) || 0));
+  }
+
+  function setStatusBox(kind, label, sub) {
+    serverStatus.dataset.state = kind;
+    if (label !== lastLabel) {
+      lastLabel = label;
+      statusLabel.textContent = label;
+    }
+    if (sub !== lastSub) {
+      lastSub = sub;
+      statusSub.textContent = sub;
+    }
+  }
+
+  function updateCountdown() {
+    const schedule = statusData && statusData.schedule;
+    if (!schedule) {
+      statusCount.textContent = "";
+      return;
+    }
+    const left = scheduleSecondsLeft();
+    statusCount.textContent = left > 0 ? formatDuration(left) : "jetzt";
+  }
+
+  function renderNotice(event) {
+    if (!event || !event.text || event.action === "cancel") {
+      serverNotice.hidden = true;
+      serverNotice.textContent = "";
+      return;
+    }
+    if (serverNotice.textContent !== event.text) serverNotice.textContent = event.text;
+    serverNotice.hidden = false;
+  }
+
+  function applyStatus(data) {
+    statusData = data;
+    statusFetchedAt = Date.now();
+    statusFailures = 0;
+    statusOffset = (Number(data.server_time) || 0) * 1000 - Date.now();
+
+    const state = String(data.state || "unknown");
+    const schedule = data.schedule;
+    let kind = "warn";
+    let label = "Download-Server";
+    let sub = "";
+
+    if (!data.agent_configured) {
+      kind = "warn";
+      label = "Fernsteuerung nicht eingerichtet";
+      sub = "Der Laptop ist auf dem Server noch nicht verbunden.";
+    } else if (!data.online) {
+      kind = "offline";
+      label = "Download-Server nicht erreichbar";
+      sub = "YouTube-Downloads sind gerade nicht möglich.";
+    } else if (schedule) {
+      kind = "warn";
+      const action = ACTION_LABELS[String(schedule.action)] || "Aktion";
+      label = `${action} in`;
+      sub = schedule.message
+        ? `„${schedule.message}“`
+        : "Der Download-Server ist gleich nicht mehr erreichbar.";
+    } else if (state === "running") {
+      kind = "online";
+      label = "Download-Server bereit";
+      sub = "YouTube-Downloads sind möglich.";
+    } else if (state === "stopped") {
+      kind = "warn";
+      label = "Download-Server ausgeschaltet";
+      sub = "YouTube-Downloads sind gerade nicht möglich.";
+    } else if (state === "restarting") {
+      kind = "warn";
+      label = "Download-Server startet neu …";
+    } else if (state === "powering_off") {
+      kind = "warn";
+      label = "Laptop fährt herunter …";
+    }
+
+    setStatusBox(kind, label, sub);
+    updateCountdown();
+    renderNotice(data.last_event);
+  }
+
+  function showStatusUnavailable() {
+    statusData = null;
+    statusFetchedAt = 0;
+    if (statusFailures < 2) {
+      setStatusBox("unknown", "Server wird geprüft …", "Der erste Aufruf kann bis zu einer Minute dauern.");
+    } else {
+      setStatusBox("offline", "Server nicht erreichbar", "Bitte später erneut versuchen.");
+    }
+    statusCount.textContent = "";
+  }
+
+  function pollStatus() {
+    window.clearTimeout(statusTimer);
+    fetch(`${apiBase}/api/status`, { headers: { Accept: "application/json" }, cache: "no-store" })
+      .then((response) => {
+        if (!response.ok) throw new Error("status");
+        return response.json();
+      })
+      .then((data) => applyStatus(data || {}))
+      .catch(() => {
+        statusFailures += 1;
+        showStatusUnavailable();
+      })
+      .finally(() => {
+        const delay = document.visibilityState === "hidden" ? 15000 : 5000;
+        statusTimer = window.setTimeout(pollStatus, delay);
+      });
+  }
+
+  function tickStatus() {
+    if (statusData && statusData.schedule) updateCountdown();
+  }
+
+  function initStatus() {
+    pollStatus();
+    tickTimer = window.setInterval(tickStatus, 1000);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") pollStatus();
+    });
+  }
+
+  /* ------------------------------------------------------------------ */
   /* Firebase: eingegebene Links speichern (optional, still)             */
   /* ------------------------------------------------------------------ */
 
@@ -221,6 +407,22 @@
     if (!url) {
       setFormError("Bitte einen gültigen Link eingeben.");
       urlInput.focus();
+      return;
+    }
+
+    if (
+      isYouTubeUrl(url) &&
+      statusData &&
+      Date.now() - statusFetchedAt < 15000 &&
+      !youtubeReady()
+    ) {
+      const state = String(statusData.state || "");
+      const reason = !statusData.online
+        ? "Der Download-Server (Laptop) ist nicht erreichbar."
+        : state === "stopped"
+          ? "Der Download-Server (Laptop) ist ausgeschaltet."
+          : "Der Download-Server (Laptop) ist gerade nicht bereit.";
+      setFormError(`${reason} YouTube ist nur darüber erreichbar.`);
       return;
     }
 
@@ -361,6 +563,9 @@
     } else if (job.phase === "convert") {
       setProgress(100);
       setStatus("Wird konvertiert …", "convert");
+    } else if (job.phase === "upload") {
+      setProgress(100);
+      setStatus("Wird zum Server hochgeladen …", "upload");
     } else if (job.phase === "retry") {
       setStatus("Zweiter Versuch ohne Cookies …", "retry");
     } else {
@@ -452,4 +657,6 @@
   dialog.addEventListener("cancel", () => {
     // Esc: Dialog schließt; das close-Event kümmert sich um den Auftrag.
   });
+
+  initStatus();
 })();

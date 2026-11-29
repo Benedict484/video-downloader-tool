@@ -17,6 +17,17 @@
     <main class="shell">
       <h1 class="title">Video Downloader Tool</h1>
 
+      <div class="server-status" id="server-status" data-state="unknown">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span class="status-main">
+          <span id="status-label" role="status" aria-live="polite">Server wird geprüft …</span>
+          <span id="status-count" class="status-count" aria-hidden="true"></span>
+        </span>
+        <span id="status-sub" class="status-sub" aria-live="off"></span>
+      </div>
+
+      <p id="server-notice" class="server-notice" role="status" aria-live="polite" hidden></p>
+
       <form id="link-form" class="link-form" novalidate>
         <label class="sr-only" for="url">Video-Link</label>
         <div class="field">
