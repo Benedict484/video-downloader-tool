@@ -198,6 +198,7 @@ AGENT_STATE: dict[str, object] = {
     "ytdlp_version": None,
     "platform": None,
     "message": "",
+    "tools_ready": False,
 }
 SCHEDULE: dict[str, object] = {
     "id": None,
@@ -236,7 +237,7 @@ def load_state() -> None:
             LAST_EVENT.update(event)
         agent = data.get("agent") or {}
         if isinstance(agent, dict):
-            for key in ("hostname", "version", "state", "ytdlp_version", "platform", "message"):
+            for key in ("hostname", "version", "state", "ytdlp_version", "platform", "message", "tools_ready"):
                 if agent.get(key) is not None:
                     AGENT_STATE[key] = agent[key]
     except Exception as exc:  # noqa: BLE001
@@ -294,6 +295,7 @@ def status_payload() -> dict:
         "state": agent_state if online else "offline",
         "hostname": AGENT_STATE["hostname"],
         "ytdlp_version": AGENT_STATE["ytdlp_version"],
+        "tools_ready": bool(AGENT_STATE.get("tools_ready")) if online else None,
         "last_seen": AGENT_STATE["last_seen"] or None,
         "schedule": schedule,
         "last_event": LAST_EVENT if LAST_EVENT.get("text") else None,
@@ -480,6 +482,17 @@ def friendly_error(text: str, where: str = "cloud") -> str:
             "Der Link selbst ist in Ordnung. Auf einem Cloud-Hoster hilft nur eine Wohn-IP "
             "(YTDLP_PROXY) – Cookies werden dabei von YouTube entwertet. "
             "Details: ANLEITUNG.md, Abschnitt 5.3."
+        )
+    if "winerror 2" in low or "das system kann die angegebene datei nicht finden" in low:
+        return (
+            "Auf dem Laptop fehlt noch ein Werkzeug (yt-dlp oder ffmpeg). "
+            "Der Agent lädt es gerade herunter – bitte in ein paar Minuten erneut versuchen."
+        )
+    if "certificate verify failed" in low or "certificate_verify_failed" in low:
+        return (
+            "Der Laptop konnte die Werkzeuge nicht sicher herunterladen "
+            "(Zertifikatsprüfung). Bitte Datum und Uhrzeit des Laptops prüfen; "
+            "der Agent versucht es automatisch erneut."
         )
     if "private video" in low:
         return "Das Video ist privat."
@@ -947,6 +960,8 @@ class Handler(BaseHTTPRequestHandler):
             for key in ("hostname", "version", "ytdlp_version", "platform", "message"):
                 if data.get(key) is not None:
                     AGENT_STATE[key] = str(data[key])[:160]
+            if data.get("tools_ready") is not None:
+                AGENT_STATE["tools_ready"] = bool(data["tools_ready"])
             state = str(data.get("state") or "").lower()
             if state in ("running", "stopped", "restarting", "powering_off"):
                 AGENT_STATE["state"] = state
@@ -987,6 +1002,8 @@ class Handler(BaseHTTPRequestHandler):
                 AGENT_STATE["state"] = state
             if data.get("message") is not None:
                 AGENT_STATE["message"] = str(data["message"])[:160]
+            if data.get("tools_ready") is not None:
+                AGENT_STATE["tools_ready"] = bool(data["tools_ready"])
             done_id = str(data.get("schedule_done") or "")
             if done_id and SCHEDULE.get("id") == done_id:
                 action = str(SCHEDULE.get("action") or "")
@@ -1342,14 +1359,27 @@ class Handler(BaseHTTPRequestHandler):
             quality = "best"
 
         agent_ready = agent_online() and str(AGENT_STATE["state"]) == "running"
-        if not agent_ready and is_youtube_url(url):
-            self.send_error_json(
-                503,
-                "Der Download-Server (Laptop) ist ausgeschaltet. YouTube ist nur darüber erreichbar.",
-            )
-            return
+        tools_ready = bool(AGENT_STATE.get("tools_ready"))
+        if is_youtube_url(url):
+            if not agent_ready:
+                self.send_error_json(
+                    503,
+                    "Der Download-Server (Laptop) ist ausgeschaltet. YouTube ist nur darüber erreichbar.",
+                )
+                return
+            if not tools_ready:
+                self.send_error_json(
+                    503,
+                    "Der Download-Server (Laptop) lädt gerade seine Werkzeuge "
+                    "(yt-dlp und ffmpeg). Das dauert nur beim ersten Mal ein bis zwei Minuten – "
+                    "bitte gleich erneut versuchen.",
+                )
+                return
 
-        job = create_job(url, fmt, quality, runner="agent" if agent_ready else "local")
+        # Ohne fertige Werkzeuge übernimmt die Cloud (funktioniert für alle
+        # Seiten außer YouTube).
+        runner = "agent" if (agent_ready and tools_ready) else "local"
+        job = create_job(url, fmt, quality, runner=runner)
         self.send_json(
             202,
             {

@@ -178,7 +178,13 @@
   }
 
   function youtubeReady() {
-    return Boolean(statusData && statusData.online && statusData.state === "running" && !statusData.schedule);
+    return Boolean(
+      statusData &&
+        statusData.online &&
+        statusData.state === "running" &&
+        statusData.tools_ready &&
+        !statusData.schedule
+    );
   }
 
   function formatDuration(totalSeconds) {
@@ -260,6 +266,10 @@
       sub = schedule.message
         ? `„${schedule.message}“`
         : "Der Download-Server ist gleich nicht mehr erreichbar.";
+    } else if (state === "running" && data.tools_ready === false) {
+      kind = "warn";
+      label = "Download-Server startet …";
+      sub = "Die Werkzeuge werden einmalig geladen (ca. 1–2 Minuten).";
     } else if (state === "running") {
       kind = "online";
       label = "Download-Server bereit";
@@ -421,7 +431,9 @@
         ? "Der Download-Server (Laptop) ist nicht erreichbar."
         : state === "stopped"
           ? "Der Download-Server (Laptop) ist ausgeschaltet."
-          : "Der Download-Server (Laptop) ist gerade nicht bereit.";
+          : state === "running" && statusData.tools_ready === false
+            ? "Der Download-Server (Laptop) lädt noch seine Werkzeuge (einmalig ca. 1–2 Minuten)."
+            : "Der Download-Server (Laptop) ist gerade nicht bereit.";
       setFormError(`${reason} YouTube ist nur darüber erreichbar.`);
       return;
     }
