@@ -44,6 +44,7 @@
   let statusFetchedAt = 0;
   let statusFailures = 0;
   let statusTimer = 0;
+  let statusInFlight = false;
   let tickTimer = 0;
   let lastLabel = "";
   let lastSub = "";
@@ -414,8 +415,10 @@
   }
 
   function pollStatus() {
+    if (statusInFlight) return;
     window.clearTimeout(statusTimer);
-    fetch(`${apiBase}/api/status`, { headers: { Accept: "application/json" }, cache: "no-store" })
+    statusInFlight = true;
+    fetch(`${apiBase}/api/status?_=${Date.now()}`, { headers: { Accept: "application/json" }, cache: "no-store" })
       .then((response) => {
         if (!response.ok) throw new Error("status");
         return response.json();
@@ -426,7 +429,8 @@
         showStatusUnavailable();
       })
       .finally(() => {
-        const delay = document.visibilityState === "hidden" ? 15000 : 5000;
+        statusInFlight = false;
+        const delay = document.visibilityState === "hidden" ? 10000 : 2000;
         statusTimer = window.setTimeout(pollStatus, delay);
       });
   }
@@ -442,6 +446,9 @@
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") pollStatus();
     });
+    window.addEventListener("focus", pollStatus);
+    window.addEventListener("pageshow", pollStatus);
+    window.addEventListener("online", pollStatus);
   }
 
   /* ------------------------------------------------------------------ */
