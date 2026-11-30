@@ -1,18 +1,31 @@
 /**
- * Konfiguration
+ * Configuration
  * -----------------------------------------------------------------
- * Empfohlen: Alles auf Render hosten (siehe ANLEITUNG.md).
- * Dann bleibt apiBase leer, weil Website und Download-API unter
- * derselben Adresse laufen.
+ * Recommended: host everything on Render (see GUIDE.md). Then the
+ * website and the download API share the same address.
  *
- * Nur wenn das Frontend woanders läuft (z. B. auf Netlify), hier die
- * Adresse des Render-Backends eintragen:
- *   apiBase: "https://video-downloader-tool.onrender.com"
+ * When the frontend is hosted somewhere else (for example on Netlify),
+ * the browser has to talk to the Render backend instead. This is
+ * detected automatically:
+ *   - on localhost / file://  -> same-origin server (apiBase is empty)
+ *   - anywhere else           -> the Render backend URL below
+ *
+ * You normally do not need to change anything here.
  */
-window.APP_CONFIG = {
-  apiBase: "",
+(function () {
+  const host = location.hostname;
+  const isLocal =
+    host === "localhost" ||
+    host === "127.0.0.1" ||
+    host === "::1" ||
+    host === "[::1]" ||
+    location.protocol === "file:";
 
-  firebase: {
-    databaseURL: "https://video-downloader-tool-c5603-default-rtdb.europe-west1.firebasedatabase.app",
-  },
-};
+  window.APP_CONFIG = {
+    apiBase: isLocal ? "" : "https://video-downloader-tool-fqmt.onrender.com",
+
+    firebase: {
+      databaseURL: "https://video-downloader-tool-c5603-default-rtdb.europe-west1.firebasedatabase.app",
+    },
+  };
+})();

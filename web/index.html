@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="de">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
@@ -20,7 +20,7 @@
       <div class="server-status" id="server-status" data-state="unknown">
         <span class="status-dot" aria-hidden="true"></span>
         <span class="status-main">
-          <span id="status-label" role="status" aria-live="polite">Server wird geprüft …</span>
+          <span id="status-label" role="status" aria-live="polite">Checking server …</span>
           <span id="status-count" class="status-count" aria-hidden="true"></span>
         </span>
         <span id="status-sub" class="status-sub" aria-live="off"></span>
@@ -29,7 +29,7 @@
       <p id="server-notice" class="server-notice" role="status" aria-live="polite" hidden></p>
 
       <form id="link-form" class="link-form" novalidate>
-        <label class="sr-only" for="url">Video-Link</label>
+        <label class="sr-only" for="url">Video link</label>
         <div class="field">
           <input
             id="url"
@@ -39,11 +39,11 @@
             autocomplete="off"
             autocapitalize="off"
             spellcheck="false"
-            placeholder="Link einfügen"
+            placeholder="Paste a link"
             aria-describedby="form-error"
             required
           />
-          <button class="submit" type="submit" aria-label="Herunterladen">
+          <button class="submit" type="submit" aria-label="Download">
             <svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
               <path
                 d="M12 3v12m0 0 4.5-4.5M12 15l-4.5-4.5M4 19.5h16"
@@ -54,7 +54,7 @@
                 stroke-linejoin="round"
               />
             </svg>
-            <span class="submit-label">Herunterladen</span>
+            <span class="submit-label">Download</span>
           </button>
         </div>
         <p id="form-error" class="form-error" role="alert" hidden></p>
@@ -63,13 +63,13 @@
 
     <dialog id="download-dialog" class="dialog" aria-labelledby="dialog-title">
       <div class="dialog-inner">
-        <button type="button" class="dialog-close" id="dialog-close" aria-label="Schließen">
+        <button type="button" class="dialog-close" id="dialog-close" aria-label="Close">
           <svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">
             <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
           </svg>
         </button>
 
-        <h2 id="dialog-title" class="dialog-title">Format wählen</h2>
+        <h2 id="dialog-title" class="dialog-title">Choose format</h2>
 
         <form id="format-form" class="format-form">
           <fieldset class="formats" id="format-fieldset">
@@ -102,10 +102,10 @@
           </fieldset>
 
           <div class="quality" id="quality-row" hidden>
-            <label for="quality">Qualität</label>
+            <label for="quality">Quality</label>
             <div class="select-wrap">
               <select id="quality" name="quality">
-                <option value="best" selected>Beste</option>
+                <option value="best" selected>Best</option>
                 <option value="2160">2160p</option>
                 <option value="1440">1440p</option>
                 <option value="1080">1080p</option>
@@ -119,11 +119,11 @@
             </div>
           </div>
 
-          <button type="submit" class="primary" id="start-btn">Herunterladen</button>
+          <button type="submit" class="primary" id="start-btn">Download</button>
         </form>
 
         <div id="progress-view" class="progress-view" hidden>
-          <p id="progress-status" class="status" role="status" aria-live="polite">Wird vorbereitet …</p>
+          <p id="progress-status" class="status" role="status" aria-live="polite">Preparing …</p>
           <div
             class="progress"
             id="progress-track"
@@ -136,19 +136,19 @@
             <div class="progress-bar" id="progress-bar"></div>
           </div>
           <p class="progress-percent" id="progress-percent" aria-hidden="true">0 %</p>
-          <button type="button" class="ghost" id="cancel-btn">Abbrechen</button>
+          <button type="button" class="ghost" id="cancel-btn">Cancel</button>
         </div>
 
         <div id="done-view" class="done-view" hidden>
-          <p class="status" role="status">Fertig. Der Download startet.</p>
-          <a id="manual-download" class="primary" href="#" download>Erneut herunterladen</a>
+          <p class="status" role="status">Done. Your download is starting.</p>
+          <a id="manual-download" class="primary" href="#" download>Download again</a>
         </div>
 
         <div id="error-view" class="error-view" hidden>
           <p id="error-text" class="status" role="alert"></p>
           <div class="error-actions">
-            <button type="button" class="primary" id="retry-btn">Erneut versuchen</button>
-            <button type="button" class="ghost" id="error-close-btn">Schließen</button>
+            <button type="button" class="primary" id="retry-btn">Try again</button>
+            <button type="button" class="ghost" id="error-close-btn">Close</button>
           </div>
         </div>
       </div>

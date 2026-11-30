@@ -1,4 +1,4 @@
-/* Video Downloader Tool – Frontend-Logik */
+/* Video Downloader Tool – frontend logic */
 (() => {
   "use strict";
 
@@ -59,7 +59,7 @@
   let downloadFilename = "";
 
   /* ------------------------------------------------------------------ */
-  /* Hilfsfunktionen                                                     */
+  /* Helpers                                                             */
   /* ------------------------------------------------------------------ */
 
   function normalizeUrl(raw) {
@@ -112,7 +112,7 @@
     errorView.hidden = view !== "error";
     if (view === "format") {
       startButton.disabled = false;
-      startButton.textContent = "Herunterladen";
+      startButton.textContent = "Download";
     }
   }
 
@@ -126,7 +126,7 @@
     announcedPhase = "";
     downloadFilename = "";
     setProgress(0);
-    progressStatus.textContent = "Wird vorbereitet …";
+    progressStatus.textContent = "Preparing …";
     errorText.textContent = "";
     setFormError("");
     showView("format");
@@ -152,15 +152,15 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* Server-Status (Laptop erreichbar? Geplante Aktion?)                */
+  /* Server status (server online? scheduled action?)                    */
   /* ------------------------------------------------------------------ */
 
   const ACTION_LABELS = {
-    shutdown: "Ausschalten",
-    restart: "Neustart",
-    start: "Starten",
-    poweroff: "Herunterfahren",
-    reboot: "Neustart",
+    shutdown: "Shut down",
+    restart: "Restart",
+    start: "Start",
+    poweroff: "Power off",
+    reboot: "Reboot",
   };
 
   function isYouTubeUrl(raw) {
@@ -226,16 +226,127 @@
       return;
     }
     const left = scheduleSecondsLeft();
-    statusCount.textContent = left > 0 ? formatDuration(left) : "jetzt";
+    statusCount.textContent = left > 0 ? formatDuration(left) : "now";
   }
 
-  function renderNotice(event) {
-    if (!event || !event.text || event.action === "cancel") {
+  function serverNowMs() {
+    return Date.now() + statusOffset;
+  }
+
+  function formatCountdown(totalSeconds) {
+    const seconds = Math.max(0, Math.round(Number(totalSeconds) || 0));
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    const rest = seconds % 60;
+    if (hours > 0) {
+      return `${hours}:${String(minutes).padStart(2, "0")}:${String(rest).padStart(2, "0")}`;
+    }
+    return `${minutes}:${String(rest).padStart(2, "0")}`;
+  }
+
+  // Offset of Europe/Berlin wall time relative to UTC, in milliseconds.
+  function berlinOffsetMs(date) {
+    try {
+      const parts = new Intl.DateTimeFormat("en-GB", {
+        timeZone: "Europe/Berlin",
+        hour12: false,
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit",
+      }).formatToParts(date);
+      const map = {};
+      for (const part of parts) {
+        if (part.type !== "literal") map[part.type] = part.value;
+      }
+      const asUtc = Date.UTC(
+        Number(map.year),
+        Number(map.month) - 1,
+        Number(map.day),
+        Number(map.hour),
+        Number(map.minute),
+        Number(map.second)
+      );
+      return asUtc - date.getTime();
+    } catch {
+      return 60 * 60 * 1000;
+    }
+  }
+
+  // Next occurrence of hh:mm in Europe/Berlin, as a Unix timestamp in ms.
+  function nextBerlinClockMs(hh, mm, nowMs) {
+    const off = berlinOffsetMs(new Date(nowMs));
+    const berlin = new Date(nowMs + off);
+    let target = Date.UTC(
+      berlin.getUTCFullYear(),
+      berlin.getUTCMonth(),
+      berlin.getUTCDate(),
+      hh,
+      mm,
+      0
+    );
+    // Re-check the offset at the target (handles the DST boundary).
+    const offAtTarget = berlinOffsetMs(new Date(target - off));
+    let targetMs = target - offAtTarget;
+    if (targetMs <= nowMs) targetMs += 24 * 60 * 60 * 1000;
+    return targetMs;
+  }
+
+  // Splits a /msg template into text and countdown parts.
+  //   $time: 5m$     -> 5 minutes (m = minutes)
+  //   $time: 2s$     -> 2 hours  (s = hours, h also works)
+  //   $time2: 16:00$ -> countdown until 16:00 German time
+  function parseNoticeTemplate(template, created) {
+    const parts = [];
+    const createdMs = Number(created) * 1000;
+    const pattern =
+      /\$time2:\s*([0-1]?\d|2[0-3]):([0-5]\d)\s*\$|\$time:\s*(\d+(?:[.,]\d+)?)\s*([a-zA-Z]*)\s*\$/g;
+    let lastIndex = 0;
+    let match;
+    while ((match = pattern.exec(template)) !== null) {
+      if (match.index > lastIndex) {
+        parts.push({ type: "text", value: template.slice(lastIndex, match.index) });
+      }
+      if (match[1] !== undefined) {
+        parts.push({
+          type: "clock",
+          endsAt: nextBerlinClockMs(Number(match[1]), Number(match[2]), createdMs),
+        });
+      } else {
+        const amount = Number(String(match[3]).replace(",", ".")) || 0;
+        const unit = String(match[4] || "m").toLowerCase();
+        const isHours = unit === "s" || unit === "h" || unit === "std" || unit === "hr" || unit === "hour" || unit === "hours";
+        const seconds = amount * (isHours ? 3600 : 60);
+        parts.push({ type: "countdown", endsAt: createdMs + seconds * 1000 });
+      }
+      lastIndex = pattern.lastIndex;
+    }
+    if (lastIndex < template.length) {
+      parts.push({ type: "text", value: template.slice(lastIndex) });
+    }
+    return parts;
+  }
+
+  function updateNotice() {
+    const notice = statusData && statusData.notice;
+    if (!notice || !notice.template) {
       serverNotice.hidden = true;
       serverNotice.textContent = "";
       return;
     }
-    if (serverNotice.textContent !== event.text) serverNotice.textContent = event.text;
+    const nowMs = serverNowMs();
+    const parts = parseNoticeTemplate(notice.template, Number(notice.created) || nowMs / 1000);
+    let output = "";
+    for (const part of parts) {
+      if (part.type === "text") {
+        output += part.value;
+      } else if (part.type === "countdown" || part.type === "clock") {
+        output += formatCountdown((part.endsAt - nowMs) / 1000);
+      }
+    }
+    if (serverNotice.textContent !== output) serverNotice.textContent = output;
     serverNotice.hidden = false;
   }
 
@@ -248,56 +359,56 @@
     const state = String(data.state || "unknown");
     const schedule = data.schedule;
     let kind = "warn";
-    let label = "Download-Server";
+    let label = "Download server";
     let sub = "";
 
     if (!data.agent_configured) {
       kind = "warn";
-      label = "Fernsteuerung nicht eingerichtet";
-      sub = "Der Laptop ist auf dem Server noch nicht verbunden.";
+      label = "Remote control not configured";
+      sub = "The server has not been connected yet.";
     } else if (!data.online) {
       kind = "offline";
-      label = "Download-Server nicht erreichbar";
-      sub = "YouTube-Downloads sind gerade nicht möglich.";
+      label = "Download server unreachable";
+      sub = "YouTube downloads are not available right now.";
     } else if (schedule) {
       kind = "warn";
-      const action = ACTION_LABELS[String(schedule.action)] || "Aktion";
+      const action = ACTION_LABELS[String(schedule.action)] || "Action";
       label = `${action} in`;
-      sub = schedule.message
-        ? `„${schedule.message}“`
-        : "Der Download-Server ist gleich nicht mehr erreichbar.";
+      sub = schedule.message ? schedule.message : "The download server will be offline shortly.";
     } else if (state === "running" && data.tools_ready === false) {
       kind = "warn";
-      label = "Download-Server startet …";
-      sub = "Die Werkzeuge werden einmalig geladen (ca. 1–2 Minuten).";
+      label = "Download server starting …";
+      sub = "Loading the tools once (about 1–2 minutes).";
     } else if (state === "running") {
       kind = "online";
-      label = "Download-Server bereit";
-      sub = "YouTube-Downloads sind möglich.";
+      label = "Download server ready";
+      sub = "YouTube downloads are available.";
     } else if (state === "stopped") {
       kind = "warn";
-      label = "Download-Server ausgeschaltet";
-      sub = "YouTube-Downloads sind gerade nicht möglich.";
+      label = "Download server is off";
+      sub = "YouTube downloads are not available right now.";
     } else if (state === "restarting") {
       kind = "warn";
-      label = "Download-Server startet neu …";
+      label = "Download server restarting …";
     } else if (state === "powering_off") {
       kind = "warn";
-      label = "Laptop fährt herunter …";
+      label = "Server shutting down …";
     }
 
     setStatusBox(kind, label, sub);
     updateCountdown();
-    renderNotice(data.last_event);
+    updateNotice();
   }
 
   function showStatusUnavailable() {
     statusData = null;
     statusFetchedAt = 0;
     if (statusFailures < 2) {
-      setStatusBox("unknown", "Server wird geprüft …", "Der erste Aufruf kann bis zu einer Minute dauern.");
+      setStatusBox("unknown", "Checking server …", "The first request can take up to a minute.");
     } else {
-      setStatusBox("offline", "Server nicht erreichbar", "Bitte später erneut versuchen.");
+      setStatusBox("offline", "Server unreachable", "Please try again later.");
+      serverNotice.hidden = true;
+      serverNotice.textContent = "";
     }
     statusCount.textContent = "";
   }
@@ -322,6 +433,7 @@
 
   function tickStatus() {
     if (statusData && statusData.schedule) updateCountdown();
+    if (statusData && statusData.notice) updateNotice();
   }
 
   function initStatus() {
@@ -333,7 +445,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* Firebase: eingegebene Links speichern (optional, still)             */
+  /* Firebase: store submitted links (optional, silent)                  */
   /* ------------------------------------------------------------------ */
 
   function saveLink(url) {
@@ -396,26 +508,26 @@
     try {
       fetch(url, { method: "DELETE", keepalive: Boolean(useBeacon) }).catch(() => {});
     } catch {
-      /* ignorieren */
+      /* ignore */
     }
     jobId = null;
   }
 
   /* ------------------------------------------------------------------ */
-  /* Formular: Link absenden                                             */
+  /* Form: submit a link                                                 */
   /* ------------------------------------------------------------------ */
 
   linkForm.addEventListener("submit", (event) => {
     event.preventDefault();
 
     if (window.location.protocol === "file:") {
-      setFormError("Bitte die Seite über den Server öffnen: python server.py");
+      setFormError("Please open the page through the server: python server.py");
       return;
     }
 
     const url = normalizeUrl(urlInput.value);
     if (!url) {
-      setFormError("Bitte einen gültigen Link eingeben.");
+      setFormError("Please enter a valid link.");
       urlInput.focus();
       return;
     }
@@ -428,13 +540,13 @@
     ) {
       const state = String(statusData.state || "");
       const reason = !statusData.online
-        ? "Der Download-Server (Laptop) ist nicht erreichbar."
+        ? "The download server is unreachable."
         : state === "stopped"
-          ? "Der Download-Server (Laptop) ist ausgeschaltet."
+          ? "The download server is off."
           : state === "running" && statusData.tools_ready === false
-            ? "Der Download-Server (Laptop) lädt noch seine Werkzeuge (einmalig ca. 1–2 Minuten)."
-            : "Der Download-Server (Laptop) ist gerade nicht bereit.";
-      setFormError(`${reason} YouTube ist nur darüber erreichbar.`);
+            ? "The download server is still loading its tools (about 1–2 minutes on first start)."
+            : "The download server is not ready right now.";
+      setFormError(`${reason} YouTube is only available through it.`);
       return;
     }
 
@@ -450,7 +562,7 @@
   });
 
   /* ------------------------------------------------------------------ */
-  /* Formatauswahl                                                       */
+  /* Format selection                                                    */
   /* ------------------------------------------------------------------ */
 
   formatForm.addEventListener("change", (event) => {
@@ -477,7 +589,7 @@
     jobState = "starting";
     announcedPhase = "";
     setProgress(0);
-    progressStatus.textContent = "Wird vorbereitet …";
+    progressStatus.textContent = "Preparing …";
     showView("progress");
     startButton.disabled = true;
 
@@ -489,12 +601,12 @@
       .then(async (response) => {
         const data = await readJson(response);
         if (!response.ok) {
-          throw new Error(data && data.error ? data.error : "Der Server hat die Anfrage abgelehnt.");
+          throw new Error(data && data.error ? data.error : "The server rejected the request.");
         }
-        if (!data || !data.id) throw new Error("Ungültige Antwort vom Server.");
+        if (!data || !data.id) throw new Error("Invalid response from the server.");
         jobId = data.id;
         if (!dialog.open) {
-          // Dialog wurde während des Starts geschlossen -> Job sofort abbrechen.
+          // Dialog was closed while starting -> cancel the job immediately.
           cancelRunningJob(true);
           return;
         }
@@ -519,16 +631,16 @@
   function messageFor(error) {
     const text = String((error && error.message) || error || "");
     if (/failed to fetch|networkerror|load failed/i.test(text)) {
-      return "Der Download-Server ist nicht erreichbar. Bitte prüfen, ob er läuft (oder die API-Adresse in assets/config.js stimmt).";
+      return "The download server is unreachable. Please check that it is running (and that the API address in assets/config.js is correct).";
     }
     if (!text || /dhtml|<!doctype/i.test(text)) {
-      return "Der Download-Server ist nicht erreichbar. Bitte die API-Adresse in assets/config.js prüfen.";
+      return "The download server is unreachable. Please check the API address in assets/config.js.";
     }
     return text;
   }
 
   /* ------------------------------------------------------------------ */
-  /* Fortschritt abfragen                                                */
+  /* Poll progress                                                       */
   /* ------------------------------------------------------------------ */
 
   function pollJob() {
@@ -540,7 +652,7 @@
       .then(async (response) => {
         const job = await readJson(response);
         if (!dialog.open || !jobId) return;
-        if (!response.ok) throw new Error(job && job.error ? job.error : "Auftrag nicht gefunden.");
+        if (!response.ok) throw new Error(job && job.error ? job.error : "Job not found.");
         handleJob(job);
       })
       .catch((error) => {
@@ -557,7 +669,7 @@
     }
 
     if (job.status === "error") {
-      showError(job.error || "Beim Herunterladen ist ein Fehler aufgetreten.");
+      showError(job.error || "An error occurred during the download.");
       return;
     }
 
@@ -571,17 +683,17 @@
     setProgress(progress);
 
     if (job.phase === "queued") {
-      setStatus("In der Warteschlange …", "queued");
+      setStatus("Queued …", "queued");
     } else if (job.phase === "convert") {
       setProgress(100);
-      setStatus("Wird konvertiert …", "convert");
+      setStatus("Converting …", "convert");
     } else if (job.phase === "upload") {
       setProgress(100);
-      setStatus("Wird zum Server hochgeladen …", "upload");
+      setStatus("Uploading to the server …", "upload");
     } else if (job.phase === "retry") {
-      setStatus("Zweiter Versuch ohne Cookies …", "retry");
+      setStatus("Second attempt without cookies …", "retry");
     } else {
-      setStatus("Wird heruntergeladen …", "download");
+      setStatus("Downloading …", "download");
     }
 
     window.clearTimeout(pollTimer);
@@ -594,7 +706,7 @@
     jobId = job.id || jobId;
     downloadFilename = job.filename || "download";
     setProgress(100);
-    setStatus("Fertig. Der Download startet.", "done");
+    setStatus("Done. Your download is starting.", "done");
 
     const fileUrl = `${apiBase}/api/files/${encodeURIComponent(jobId)}/${encodeURIComponent(downloadFilename)}`;
     manualDownload.href = fileUrl;
@@ -616,7 +728,7 @@
   }
 
   /* ------------------------------------------------------------------ */
-  /* Abbrechen / erneut versuchen / schließen                            */
+  /* Cancel / retry / close                                              */
   /* ------------------------------------------------------------------ */
 
   cancelButton.addEventListener("click", () => {
@@ -633,7 +745,7 @@
     showView("progress");
     setProgress(0);
     announcedPhase = "";
-    progressStatus.textContent = "Wird vorbereitet …";
+    progressStatus.textContent = "Preparing …";
     jobState = "starting";
     fetch(`${apiBase}/api/jobs`, {
       method: "POST",
@@ -642,7 +754,7 @@
     })
       .then(async (response) => {
         const data = await readJson(response);
-        if (!response.ok) throw new Error(data && data.error ? data.error : "Der Server hat die Anfrage abgelehnt.");
+        if (!response.ok) throw new Error(data && data.error ? data.error : "The server rejected the request.");
         jobId = data.id;
         if (!dialog.open) {
           cancelRunningJob(true);
@@ -667,7 +779,7 @@
   });
 
   dialog.addEventListener("cancel", () => {
-    // Esc: Dialog schließt; das close-Event kümmert sich um den Auftrag.
+    // Esc: the dialog closes; the close event takes care of the job.
   });
 
   initStatus();

@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Video Downloader Tool - lokaler Webserver + Download-API.
+Video Downloader Tool - local web server + download API.
 
-Nutzt yt-dlp + ffmpeg aus dem Ordner "YT DLP" (Windows) oder aus dem PATH
-(Linux/Docker). Liefert das Frontend aus ./web und eine kleine JSON-API.
+Uses yt-dlp + ffmpeg from the "YT DLP" folder (Windows) or from PATH
+(Linux/Docker). Serves the frontend from ./web and a small JSON API.
 
 Start:  python server.py
-Dann:   http://localhost:8000
+Then:   http://localhost:8000
 """
 
 from __future__ import annotations
@@ -30,7 +30,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, quote, unquote, urlparse
 
 # --------------------------------------------------------------------------
-# Konfiguration
+# Configuration
 # --------------------------------------------------------------------------
 
 ROOT = Path(__file__).resolve().parent
@@ -43,13 +43,13 @@ HOST = os.environ.get("HOST", "0.0.0.0")
 ALLOWED_ORIGINS = [o.strip() for o in os.environ.get("ALLOWED_ORIGINS", "*").split(",") if o.strip()]
 MAX_CONCURRENT = max(1, int(os.environ.get("MAX_CONCURRENT", "2")))
 MAX_FILE_SIZE = os.environ.get("MAX_FILE_SIZE", "2500M")
-JOB_TTL = int(os.environ.get("JOB_TTL", str(6 * 60 * 60)))  # Sekunden
-RATE_LIMIT = int(os.environ.get("RATE_LIMIT", "20"))  # Jobs pro IP/Stunde
+JOB_TTL = int(os.environ.get("JOB_TTL", str(6 * 60 * 60)))  # seconds
+RATE_LIMIT = int(os.environ.get("RATE_LIMIT", "20"))  # jobs per IP/hour
 
 DOWNLOAD_DIR.mkdir(parents=True, exist_ok=True)
 
 # --------------------------------------------------------------------------
-# yt-dlp / ffmpeg finden
+# locate yt-dlp / ffmpeg
 # --------------------------------------------------------------------------
 
 
@@ -102,7 +102,7 @@ def get_version(cmd: list[str] | None) -> str | None:
 YTDLP_VERSION = get_version([*YTDLP, "--version"]) if YTDLP else None
 DENO_VERSION = get_version([DENO_BIN, "--version"]) if DENO_BIN else None
 
-# Optional: Cookies für YouTube/Instagram usw. (z. B. auf einem Server nötig).
+# Optional: cookies for YouTube/Instagram etc. (often needed on a server).
 COOKIES_FILE: Path | None = None
 COOKIE_INFO: dict[str, object] = {"set": False, "youtube": 0}
 
@@ -118,19 +118,19 @@ def write_cookies(raw: bytes) -> Path | None:
     try:
         target.write_bytes(raw)
     except Exception as exc:  # noqa: BLE001
-        print(f"[warn] Cookies konnten nicht geschrieben werden: {exc}")
+        print(f"[warn] Could not write cookies: {exc}")
         return None
     return target
 
 
 def analyze_cookies(path: Path) -> dict[str, object]:
-    """Zählt YouTube-Cookies und prüft, ob eine eingeloggte Session dabei ist."""
+    """Counts YouTube cookies and checks whether a logged-in session is included."""
     info: dict[str, object] = {"set": True, "youtube": 0, "login": False}
     try:
         text = path.read_text(encoding="utf-8", errors="replace")
     except Exception:
         return info
-    # LOGIN_INFO wird von Google nur bei angemeldeten Konten gesetzt.
+    # LOGIN_INFO is only set by Google for signed-in accounts.
     login_names = {"LOGIN_INFO", "SAPISID", "__Secure-3PSID", "__Secure-1PSID"}
     names: set[str] = set()
     for line in text.splitlines():
@@ -154,13 +154,13 @@ if _cookies_env:
         decoded = base64.b64decode(re.sub(r"\s+", "", _cookies_env), validate=True)
     except Exception:  # noqa: BLE001
         decoded = b""
-    # Base64 bevorzugen; rohen Netscape-Text als Komfort akzeptieren.
+    # Prefer Base64; also accept raw Netscape text for convenience.
     for candidate in (decoded, _cookies_env.encode("utf-8")):
         COOKIES_FILE = write_cookies(candidate)
         if COOKIES_FILE:
             break
     if COOKIES_FILE is None:
-        print("[warn] YTDLP_COOKIES_B64 ist weder gueltiges Base64 noch eine Netscape-Cookies-Datei.")
+        print("[warn] YTDLP_COOKIES_B64 is neither valid Base64 nor a Netscape cookie file.")
 elif os.environ.get("YTDLP_COOKIES"):
     candidate = Path(os.environ["YTDLP_COOKIES"]).expanduser()
     if candidate.is_file():
@@ -169,21 +169,21 @@ elif os.environ.get("YTDLP_COOKIES"):
 if COOKIES_FILE:
     COOKIE_INFO = analyze_cookies(COOKIES_FILE)
     if not COOKIE_INFO["youtube"]:
-        print("[warn] Cookie-Datei enthaelt keine youtube.com-Cookies (falsche Datei exportiert?)")
+        print("[warn] Cookie file contains no youtube.com cookies (wrong file exported?)")
     if not COOKIE_INFO["login"]:
-        print("[warn] Cookie-Datei enthaelt kein LOGIN_INFO - Export war wahrscheinlich nicht eingeloggt.")
+        print("[warn] Cookie file contains no LOGIN_INFO - export was probably not logged in.")
 
 YTDLP_PROXY = os.environ.get("YTDLP_PROXY", "").strip()
 YTDLP_EXTRACTOR_ARGS = os.environ.get("YTDLP_EXTRACTOR_ARGS", "").strip()
 YTDLP_SLEEP_REQUESTS = os.environ.get("YTDLP_SLEEP_REQUESTS", "1").strip()
 
 # --------------------------------------------------------------------------
-# Download-Agent auf dem eigenen Rechner (Wohn-IP)
+# Download agent on the home machine (residential IP)
 # --------------------------------------------------------------------------
 
 AGENT_TOKEN = os.environ.get("AGENT_TOKEN", "").strip()
 ADMIN_TOKEN = os.environ.get("ADMIN_TOKEN", "").strip()
-AGENT_TIMEOUT = int(os.environ.get("AGENT_TIMEOUT", "30"))  # Sekunden ohne Poll = offline
+AGENT_TIMEOUT = int(os.environ.get("AGENT_TIMEOUT", "30"))  # seconds without poll = offline
 AGENT_JOB_TIMEOUT = int(os.environ.get("AGENT_JOB_TIMEOUT", "180"))
 
 DATA_DIR = ROOT / "data"
@@ -208,20 +208,23 @@ SCHEDULE: dict[str, object] = {
     "created": None,
 }
 LAST_EVENT: dict[str, object] = {"text": "", "at": None, "action": None}
+# Free-text info shown on the website (set with /msg). May contain countdown
+# placeholders such as $time: 5m$ or $time2: 16:00$.
+NOTICE: dict[str, object] = {"id": None, "template": "", "created": None}
 
 SCHEDULE_ACTIONS = {"shutdown", "restart", "start", "poweroff", "reboot"}
 
 
 def save_state() -> None:
-    """Speichert Zeitplan/Status, damit ein Neustart von Render nichts vergisst."""
+    """Saves schedule/state so a Render restart does not forget anything."""
     try:
         DATA_DIR.mkdir(parents=True, exist_ok=True)
-        payload = {"schedule": SCHEDULE, "last_event": LAST_EVENT, "agent": AGENT_STATE}
+        payload = {"schedule": SCHEDULE, "last_event": LAST_EVENT, "agent": AGENT_STATE, "notice": NOTICE}
         tmp = STATE_FILE.with_suffix(".tmp")
         tmp.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
         tmp.replace(STATE_FILE)
     except Exception as exc:  # noqa: BLE001
-        print(f"[warn] Status konnte nicht gespeichert werden: {exc}")
+        print(f"[warn] Could not save state: {exc}")
 
 
 def load_state() -> None:
@@ -235,13 +238,16 @@ def load_state() -> None:
         event = data.get("last_event") or {}
         if isinstance(event, dict):
             LAST_EVENT.update(event)
+        notice = data.get("notice") or {}
+        if isinstance(notice, dict) and notice.get("template"):
+            NOTICE.update(notice)
         agent = data.get("agent") or {}
         if isinstance(agent, dict):
             for key in ("hostname", "version", "state", "ytdlp_version", "platform", "message", "tools_ready"):
                 if agent.get(key) is not None:
                     AGENT_STATE[key] = agent[key]
     except Exception as exc:  # noqa: BLE001
-        print(f"[warn] Status konnte nicht geladen werden: {exc}")
+        print(f"[warn] Could not load state: {exc}")
 
 
 def agent_online() -> bool:
@@ -299,13 +305,18 @@ def status_payload() -> dict:
         "last_seen": AGENT_STATE["last_seen"] or None,
         "schedule": schedule,
         "last_event": LAST_EVENT if LAST_EVENT.get("text") else None,
+        "notice": (
+            {"id": NOTICE["id"], "template": NOTICE["template"], "created": NOTICE["created"]}
+            if NOTICE.get("template")
+            else None
+        ),
         "server_time": now,
         "agent_configured": bool(AGENT_TOKEN),
     }
 
 
 # --------------------------------------------------------------------------
-# Formate
+# Formats
 # --------------------------------------------------------------------------
 
 AUDIO_FORMATS = {
@@ -337,7 +348,7 @@ def format_args(fmt: str, quality: str) -> list[str]:
 
 
 # --------------------------------------------------------------------------
-# Job-Verwaltung
+# Job management
 # --------------------------------------------------------------------------
 
 JOBS: dict[str, dict] = {}
@@ -369,9 +380,9 @@ DIAG_TIMEOUT = 100
 
 
 def run_diagnostics(url: str, clients: str = "") -> dict[str, object]:
-    """Führt yt-dlp nur zur Analyse aus (kein Download) und gibt die relevanten Logzeilen zurück."""
+    """Runs yt-dlp for analysis only (no download) and returns the relevant log lines."""
     if not YTDLP:
-        return {"ok": False, "error": "yt-dlp nicht gefunden."}
+        return {"ok": False, "error": "yt-dlp not found."}
     cmd = [
         *YTDLP,
         "-v",
@@ -398,7 +409,7 @@ def run_diagnostics(url: str, clients: str = "") -> dict[str, object]:
     try:
         result = subprocess.run(cmd, capture_output=True, text=True, errors="replace", timeout=DIAG_TIMEOUT)
     except subprocess.TimeoutExpired:
-        return {"ok": False, "error": "Zeitüberschreitung bei der Diagnose (100 s)."}
+        return {"ok": False, "error": "Diagnostics timed out (100 s)."}
     except Exception as exc:  # noqa: BLE001
         return {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
     output = ANSI_RE.sub("", f"{result.stdout or ''}\n{result.stderr or ''}")
@@ -425,18 +436,18 @@ def run_diagnostics(url: str, clients: str = "") -> dict[str, object]:
 
 def validate_url(raw: str) -> tuple[str | None, str | None]:
     if not isinstance(raw, str):
-        return None, "Ungültiger Link."
+        return None, "Invalid link."
     value = raw.strip()
     if not value:
-        return None, "Bitte einen Link eingeben."
+        return None, "Please enter a link."
     if len(value) > 2048:
-        return None, "Der Link ist zu lang."
+        return None, "The link is too long."
     parsed = urlparse(value)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
-        return None, "Bitte einen vollständigen Link mit http:// oder https:// eingeben."
+        return None, "Please enter a full link starting with http:// or https://."
     host = parsed.hostname.lower().strip("[]")
     if host in {"localhost", "localhost.localdomain"} or host.endswith(".local"):
-        return None, "Dieser Link ist nicht erlaubt."
+        return None, "This link is not allowed."
     try:
         ip = ipaddress.ip_address(host)
         if (
@@ -447,7 +458,7 @@ def validate_url(raw: str) -> tuple[str | None, str | None]:
             or ip.is_multicast
             or ip.is_unspecified
         ):
-            return None, "Dieser Link ist nicht erlaubt."
+            return None, "This link is not allowed."
     except ValueError:
         pass
     return value, None
@@ -473,43 +484,47 @@ def friendly_error(text: str, where: str = "cloud") -> str:
     if is_block_error(cleaned):
         if where == "agent":
             return (
-                "YouTube verlangt für dieses Video eine Anmeldung (Bot-Schutz). "
-                "Bitte auf dem Laptop eine Cookies-Datei hinterlegen – Anleitung: "
-                "ANLEITUNG.md, Abschnitt 6.3."
+                "YouTube requires a login for this video (bot protection). "
+                "Please provide a cookies file on the server – guide: "
+                "GUIDE.md, section 6.3."
             )
         return (
-            "YouTube blockiert diesen Server (Bot-Schutz durch die Rechenzentrums-IP). "
-            "Der Link selbst ist in Ordnung. Auf einem Cloud-Hoster hilft nur eine Wohn-IP "
-            "(YTDLP_PROXY) – Cookies werden dabei von YouTube entwertet. "
-            "Details: ANLEITUNG.md, Abschnitt 5.3."
+            "YouTube blocks this server (bot protection due to the data-center IP). "
+            "The link itself is fine. On a cloud host only a residential IP helps "
+            "(YTDLP_PROXY) – cookies are invalidated by YouTube in that case. "
+            "Details: GUIDE.md, section 5.3."
         )
-    if "winerror 2" in low or "das system kann die angegebene datei nicht finden" in low:
+    if (
+        "winerror 2" in low
+        or "das system kann die angegebene datei nicht finden" in low
+        or "the system cannot find the file specified" in low
+    ):
         return (
-            "Auf dem Laptop fehlt noch ein Werkzeug (yt-dlp oder ffmpeg). "
-            "Der Agent lädt es gerade herunter – bitte in ein paar Minuten erneut versuchen."
+            "A tool is still missing on the server (yt-dlp or ffmpeg). "
+            "The agent is downloading it right now – please try again in a few minutes."
         )
     if "certificate verify failed" in low or "certificate_verify_failed" in low:
         return (
-            "Der Laptop konnte die Werkzeuge nicht sicher herunterladen "
-            "(Zertifikatsprüfung). Bitte Datum und Uhrzeit des Laptops prüfen; "
-            "der Agent versucht es automatisch erneut."
+            "The server could not download the tools securely "
+            "(certificate verification). Please check the server's date and time; "
+            "the agent retries automatically."
         )
     if "private video" in low:
-        return "Das Video ist privat."
+        return "This video is private."
     if "video unavailable" in low or "this video is unavailable" in low:
-        return "Das Video ist nicht verfügbar."
+        return "This video is not available."
     if "unsupported url" in low:
-        return "Dieser Link wird nicht unterstützt."
+        return "This link is not supported."
     if "http error 403" in low or "403 forbidden" in low:
-        return "Der Anbieter hat den Zugriff verweigert (403)."
+        return "The provider denied access (403)."
     if "http error 429" in low or "too many requests" in low:
-        return "Zu viele Anfragen beim Anbieter. Bitte später erneut versuchen."
+        return "Too many requests at the provider. Please try again later."
     if "is not a valid url" in low:
-        return "Der Link ist ungültig."
+        return "The link is invalid."
     if cleaned.upper().startswith("ERROR:"):
         cleaned = cleaned[6:].strip()
     if not cleaned:
-        cleaned = "Unbekannter Fehler beim Herunterladen."
+        cleaned = "Unknown error while downloading."
     return cleaned[:300]
 
 
@@ -526,7 +541,7 @@ def cleanup_finished_jobs() -> None:
             job = JOBS.pop(jid, None)
             if job:
                 shutil.rmtree(job["dir"], ignore_errors=True)
-        # Nicht zu viele Jobs im Speicher halten
+        # Do not keep too many jobs in memory
         if len(JOBS) > 100:
             finished = sorted(
                 (j for j in JOBS.values() if j["status"] in ("done", "error", "canceled")),
@@ -545,7 +560,7 @@ def cleanup_worker() -> None:
 
 
 def reap_stale_agent_jobs() -> None:
-    """Jobs, die ein Agent übernommen hat, aber nicht mehr meldet, sauber beenden."""
+    """Cleanly finish jobs that an agent picked up but no longer reports."""
     now = time.time()
     with JOBS_LOCK:
         for job in JOBS.values():
@@ -555,7 +570,7 @@ def reap_stale_agent_jobs() -> None:
             if last and now - last > AGENT_JOB_TIMEOUT:
                 job["status"] = "error"
                 job["phase"] = "error"
-                job["error"] = "Der Download-Server hat die Verbindung verloren. Bitte erneut versuchen."
+                job["error"] = "The download server lost the connection. Please try again."
                 job["updated"] = now
 
 
@@ -636,7 +651,7 @@ def stop_process(proc: subprocess.Popen) -> None:
 
 
 def run_ytdlp(job: dict, use_cookies: bool) -> tuple[int, list[str]]:
-    """Startet yt-dlp einmal und liefert Exit-Code und die letzten Logzeilen."""
+    """Starts yt-dlp once and returns the exit code and the last log lines."""
     env = os.environ.copy()
     env["PYTHONIOENCODING"] = "utf-8"
     proc = subprocess.Popen(
@@ -716,10 +731,10 @@ def run_job(job: dict) -> None:
 
             errors = [ln for ln in last_lines if "ERROR:" in ln]
             message = errors[-1] if errors else (last_lines[-1] if last_lines else "")
-            # Ungültige Cookies können die Extraktion sogar verschlechtern:
-            # dann einmal ohne Cookies neu versuchen.
+            # Invalid cookies can even make extraction worse:
+            # then retry once without cookies.
             if use_cookies and len(attempts) > 1 and is_block_error(message):
-                print(f"[job {job['id'][:8]}] Mit Cookies blockiert, neuer Versuch ohne Cookies.", flush=True)
+                print(f"[job {job['id'][:8]}] Blocked with cookies, retrying without cookies.", flush=True)
                 job["phase"] = "retry"
                 job["progress"] = 0.0
                 continue
@@ -740,7 +755,7 @@ def run_job(job: dict) -> None:
         if not output or not output.is_file():
             job["status"] = "error"
             job["phase"] = "error"
-            job["error"] = "Es wurde keine Datei erzeugt."
+            job["error"] = "No file was produced."
             return
 
         job["filename"] = output.name
@@ -757,7 +772,7 @@ def run_job(job: dict) -> None:
             job["error"] = friendly_error(f"{type(exc).__name__}: {exc}")
     finally:
         if job["status"] in ("done", "error", "canceled"):
-            # Reste (z. B. .part) entfernen, fertige Datei behalten
+            # Remove leftovers (e.g. .part), keep the finished file
             for leftover in Path(job["dir"]).rglob("*"):
                 if leftover.is_file() and leftover.suffix.lower() in {".part", ".ytdl", ".temp", ".tmp"}:
                     try:
@@ -801,7 +816,7 @@ def create_job(url: str, fmt: str, quality: str, runner: str = "local") -> dict:
 
 
 def next_agent_job() -> dict | None:
-    """Ältesten wartenden Auftrag an den Agent geben (immer nur einen)."""
+    """Hand the oldest waiting job to the agent (only ever one)."""
     now = time.time()
     with JOBS_LOCK:
         candidates = sorted(
@@ -853,20 +868,20 @@ def safe_filename(raw: str) -> str:
     return name
 
 
-def event_text(action: str, message: str) -> str:
-    base = {
-        "shutdown": "Server wurde ausgeschaltet.",
-        "restart": "Server wurde neu gestartet.",
-        "start": "Server wurde gestartet.",
-        "poweroff": "Laptop wurde heruntergefahren.",
-        "reboot": "Laptop wurde neu gestartet.",
-    }.get(action, "Aktion ausgeführt.")
-    message = (message or "").strip()
-    return f"{base} {message}".strip()
+def event_text(action: str) -> str:
+    # The custom message is intentionally NOT appended here. It is only shown
+    # during the countdown (as part of the schedule) and disappears afterwards.
+    return {
+        "shutdown": "Server was switched off.",
+        "restart": "Server was restarted.",
+        "start": "Server was started.",
+        "poweroff": "Server was powered off.",
+        "reboot": "Server was rebooted.",
+    }.get(action, "Action executed.")
 
 
 # --------------------------------------------------------------------------
-# HTTP-Server
+# HTTP server
 # --------------------------------------------------------------------------
 
 
@@ -874,7 +889,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "VideoDownloaderTool/1.0"
     protocol_version = "HTTP/1.0"
 
-    # ----- Hilfsfunktionen -------------------------------------------------
+    # ----- Helpers -------------------------------------------------------
 
     def cors_headers(self) -> None:
         origin = self.headers.get("Origin", "")
@@ -909,13 +924,13 @@ class Handler(BaseHTTPRequestHandler):
         except ValueError:
             length = 0
         if length <= 0:
-            raise ValueError("Leere Anfrage.")
+            raise ValueError("Empty request.")
         if length > 64 * 1024:
-            raise ValueError("Anfrage ist zu groß.")
+            raise ValueError("Request is too large.")
         raw = self.rfile.read(length)
         data = json.loads(raw.decode("utf-8"))
         if not isinstance(data, dict):
-            raise ValueError("Ungültige Anfrage.")
+            raise ValueError("Invalid request.")
         return data
 
     def client_ip(self) -> str:
@@ -933,19 +948,19 @@ class Handler(BaseHTTPRequestHandler):
 
     def require_agent(self) -> bool:
         if not AGENT_TOKEN:
-            self.send_error_json(503, "Agent ist auf dem Server nicht eingerichtet (AGENT_TOKEN fehlt).")
+            self.send_error_json(503, "Agent is not configured on the server (AGENT_TOKEN missing).")
             return False
         if not self.token_ok("X-Agent-Token", AGENT_TOKEN):
-            self.send_error_json(401, "Agent-Token ungültig.")
+            self.send_error_json(401, "Agent token invalid.")
             return False
         return True
 
     def require_admin(self) -> bool:
         if not ADMIN_TOKEN:
-            self.send_error_json(503, "Admin ist auf dem Server nicht eingerichtet (ADMIN_TOKEN fehlt).")
+            self.send_error_json(503, "Admin is not configured on the server (ADMIN_TOKEN missing).")
             return False
         if not self.token_ok("X-Admin-Token", ADMIN_TOKEN):
-            self.send_error_json(401, "Admin-Token ungültig.")
+            self.send_error_json(401, "Admin token invalid.")
             return False
         return True
 
@@ -968,9 +983,8 @@ class Handler(BaseHTTPRequestHandler):
             done_id = str(data.get("schedule_done") or "")
             if done_id and SCHEDULE.get("id") == done_id:
                 action = str(SCHEDULE.get("action") or "")
-                message = str(SCHEDULE.get("message") or "")
                 clear_schedule()
-                LAST_EVENT.update({"text": event_text(action, message), "at": now, "action": action})
+                LAST_EVENT.update({"text": event_text(action), "at": now, "action": action})
                 save_state()
             current_state = str(AGENT_STATE["state"])
             schedule = status_payload()["schedule"]
@@ -992,7 +1006,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = self.read_json()
         except (ValueError, json.JSONDecodeError) as exc:
-            self.send_error_json(400, f"Ungültige Anfrage: {exc}")
+            self.send_error_json(400, f"Invalid request: {exc}")
             return
         now = time.time()
         with STATE_LOCK:
@@ -1007,21 +1021,20 @@ class Handler(BaseHTTPRequestHandler):
             done_id = str(data.get("schedule_done") or "")
             if done_id and SCHEDULE.get("id") == done_id:
                 action = str(SCHEDULE.get("action") or "")
-                message = str(SCHEDULE.get("message") or "")
                 clear_schedule()
-                LAST_EVENT.update({"text": event_text(action, message), "at": now, "action": action})
+                LAST_EVENT.update({"text": event_text(action), "at": now, "action": action})
                 save_state()
         self.send_json(200, {"ok": True, "status": status_payload()})
 
     def handle_agent_progress(self, jid: str) -> None:
         job = JOBS.get(jid)
         if not job or job.get("runner") != "agent":
-            self.send_error_json(404, "Auftrag nicht gefunden.")
+            self.send_error_json(404, "Job not found.")
             return
         try:
             data = self.read_json()
         except (ValueError, json.JSONDecodeError) as exc:
-            self.send_error_json(400, f"Ungültige Anfrage: {exc}")
+            self.send_error_json(400, f"Invalid request: {exc}")
             return
         phase = str(data.get("phase") or "download").lower()
         if phase in ("queued", "download", "convert", "upload"):
@@ -1040,15 +1053,15 @@ class Handler(BaseHTTPRequestHandler):
     def handle_agent_fail(self, jid: str) -> None:
         job = JOBS.get(jid)
         if not job or job.get("runner") != "agent":
-            self.send_error_json(404, "Auftrag nicht gefunden.")
+            self.send_error_json(404, "Job not found.")
             return
         try:
             data = self.read_json()
         except (ValueError, json.JSONDecodeError):
             data = {}
-        message = str(data.get("error") or "Unbekannter Fehler beim Herunterladen.")
+        message = str(data.get("error") or "Unknown error while downloading.")
         if job["canceled"] or data.get("canceled"):
-            # Der Nutzer (oder das Ausschalten) hat den Auftrag abgebrochen.
+            # The user (or a shutdown) canceled the job.
             job["status"] = "canceled"
             job["phase"] = "canceled"
         else:
@@ -1061,20 +1074,20 @@ class Handler(BaseHTTPRequestHandler):
     def handle_agent_upload(self, jid: str) -> None:
         job = JOBS.get(jid)
         if not job or job.get("runner") != "agent":
-            self.send_error_json(404, "Auftrag nicht gefunden.")
+            self.send_error_json(404, "Job not found.")
             return
         if job["status"] in ("done", "canceled"):
-            self.send_error_json(409, "Auftrag ist bereits abgeschlossen.")
+            self.send_error_json(409, "Job is already finished.")
             return
         try:
             length = int(self.headers.get("Content-Length", "0"))
         except ValueError:
             length = 0
         if length <= 0:
-            self.send_error_json(400, "Leere Datei.")
+            self.send_error_json(400, "Empty file.")
             return
         if length > MAX_FILE_BYTES + 8 * 1024 * 1024:
-            self.send_error_json(413, "Die Datei ist zu groß.")
+            self.send_error_json(413, "The file is too large.")
             return
         name = safe_filename(self.headers.get("X-Filename", "download"))
         job_dir = Path(job["dir"])
@@ -1091,19 +1104,19 @@ class Handler(BaseHTTPRequestHandler):
                     fh.write(chunk)
                     remaining -= len(chunk)
                     if time.time() - last_touch > 5:
-                        # Lebenszeichen, damit der Reaper einen langen Upload
-                        # auf langsamen Leitungen nicht als Fehler wertet.
+                        # Sign of life so the reaper does not treat a long upload
+                        # on a slow connection as an error.
                         job["updated"] = time.time()
                         last_touch = time.time()
         except OSError as exc:  # noqa: BLE001
-            self.send_error_json(500, f"Datei konnte nicht gespeichert werden: {exc}")
+            self.send_error_json(500, f"Could not save the file: {exc}")
             return
         if remaining > 0 or not target.is_file() or target.stat().st_size == 0:
             try:
                 target.unlink()
             except OSError:
                 pass
-            self.send_error_json(400, "Übertragung unvollständig.")
+            self.send_error_json(400, "Transfer incomplete.")
             return
         job["filename"] = target.name
         job["filepath"] = str(target)
@@ -1117,7 +1130,7 @@ class Handler(BaseHTTPRequestHandler):
         try:
             data = self.read_json()
         except (ValueError, json.JSONDecodeError) as exc:
-            self.send_error_json(400, f"Ungültige Anfrage: {exc}")
+            self.send_error_json(400, f"Invalid request: {exc}")
             return
         command = str(data.get("command") or "").strip().lower()
         message = str(data.get("message") or "").strip()[:200]
@@ -1131,24 +1144,37 @@ class Handler(BaseHTTPRequestHandler):
         if command == "cancel":
             with STATE_LOCK:
                 clear_schedule()
-                LAST_EVENT.update({"text": "Geplante Aktion wurde abgebrochen.", "at": now, "action": "cancel"})
+                LAST_EVENT.update({"text": "Scheduled action was canceled.", "at": now, "action": "cancel"})
+                save_state()
+            self.send_json(200, {"ok": True, "status": status_payload()})
+            return
+
+        # /msg: publish or clear a free-text info notice on the website.
+        # Works without the agent being online and never triggers an action.
+        if command in ("msg", "message"):
+            template = str(data.get("text") or "").strip()[:500]
+            with STATE_LOCK:
+                if template:
+                    NOTICE.update({"id": uuid.uuid4().hex, "template": template, "created": now})
+                else:
+                    NOTICE.update({"id": None, "template": "", "created": None})
                 save_state()
             self.send_json(200, {"ok": True, "status": status_payload()})
             return
 
         if command not in SCHEDULE_ACTIONS:
-            self.send_error_json(400, "Unbekannter Befehl.")
+            self.send_error_json(400, "Unknown command.")
             return
 
         if not agent_online():
             self.send_error_json(
                 409,
-                "Der Download-Server (Laptop) ist nicht erreichbar. Bitte den Agent auf dem Laptop starten.",
+                "The download server is unreachable. Please start the agent on the server.",
             )
             return
 
         if command == "start" and str(AGENT_STATE["state"]) not in ("stopped", "running"):
-            self.send_error_json(409, "Der Server ist gerade nicht in einem startbaren Zustand.")
+            self.send_error_json(409, "The server is not in a startable state right now.")
             return
 
         with STATE_LOCK:
@@ -1204,7 +1230,7 @@ class Handler(BaseHTTPRequestHandler):
         )
         self.send_json(200, payload)
 
-    # ----- Methoden --------------------------------------------------------
+    # ----- Methods --------------------------------------------------------
 
     def do_OPTIONS(self) -> None:  # noqa: N802
         self.send_response(204)
@@ -1243,10 +1269,10 @@ class Handler(BaseHTTPRequestHandler):
                 return
             clients = (query.get("clients") or [""])[0].strip()
             if not re.fullmatch(r"[A-Za-z0-9_,.:\-]{0,120}", clients):
-                self.send_error_json(400, "Ungültiger clients-Parameter.")
+                self.send_error_json(400, "Invalid clients parameter.")
                 return
             if active_jobs() >= MAX_CONCURRENT:
-                self.send_error_json(429, "Gerade läuft ein Download. Bitte gleich erneut versuchen.")
+                self.send_error_json(429, "A download is running right now. Please try again shortly.")
                 return
             self.send_json(200, run_diagnostics(target, clients))
             return
@@ -1265,7 +1291,7 @@ class Handler(BaseHTTPRequestHandler):
             jid = path[len("/api/jobs/"):].strip("/")
             job = JOBS.get(jid)
             if not job:
-                self.send_error_json(404, "Auftrag nicht gefunden.")
+                self.send_error_json(404, "Job not found.")
                 return
             self.send_json(200, public_job(job))
             return
@@ -1275,7 +1301,7 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path.startswith("/api/"):
-            self.send_error_json(404, "Nicht gefunden.")
+            self.send_error_json(404, "Not found.")
             return
 
         self.serve_static(path)
@@ -1301,7 +1327,7 @@ class Handler(BaseHTTPRequestHandler):
             rest = path[len("/api/agent/job/"):].strip("/")
             jid, _, action = rest.partition("/")
             if not jid or not action:
-                self.send_error_json(404, "Nicht gefunden.")
+                self.send_error_json(404, "Not found.")
                 return
             if action == "progress":
                 self.handle_agent_progress(jid)
@@ -1310,7 +1336,7 @@ class Handler(BaseHTTPRequestHandler):
             elif action == "upload":
                 self.handle_agent_upload(jid)
             else:
-                self.send_error_json(404, "Nicht gefunden.")
+                self.send_error_json(404, "Not found.")
             return
 
         if path == "/api/admin/command":
@@ -1320,36 +1346,36 @@ class Handler(BaseHTTPRequestHandler):
             return
 
         if path != "/api/jobs":
-            self.send_error_json(404, "Nicht gefunden.")
+            self.send_error_json(404, "Not found.")
             return
 
         if YTDLP is None:
-            self.send_error_json(500, "yt-dlp wurde nicht gefunden.")
+            self.send_error_json(500, "yt-dlp was not found.")
             return
 
         ip = self.client_ip()
         if not rate_limit_ok(ip):
-            self.send_error_json(429, "Zu viele Anfragen. Bitte später erneut versuchen.")
+            self.send_error_json(429, "Too many requests. Please try again later.")
             return
 
         if active_jobs() >= MAX_CONCURRENT + 4:
-            self.send_error_json(429, "Der Server ist gerade ausgelastet. Bitte kurz warten.")
+            self.send_error_json(429, "The server is busy right now. Please wait a moment.")
             return
 
         try:
             data = self.read_json()
         except (ValueError, json.JSONDecodeError) as exc:
-            self.send_error_json(400, f"Ungültige Anfrage: {exc}")
+            self.send_error_json(400, f"Invalid request: {exc}")
             return
 
         url, error = validate_url(data.get("url", ""))
         if error or not url:
-            self.send_error_json(400, error or "Ungültiger Link.")
+            self.send_error_json(400, error or "Invalid link.")
             return
 
         fmt = str(data.get("format", "mp3")).lower()
         if fmt not in ALL_FORMATS:
-            self.send_error_json(400, "Unbekanntes Format.")
+            self.send_error_json(400, "Unknown format.")
             return
 
         quality = str(data.get("quality", "best")).lower()
@@ -1364,20 +1390,20 @@ class Handler(BaseHTTPRequestHandler):
             if not agent_ready:
                 self.send_error_json(
                     503,
-                    "Der Download-Server (Laptop) ist ausgeschaltet. YouTube ist nur darüber erreichbar.",
+                    "The download server is off. YouTube is only available through it.",
                 )
                 return
             if not tools_ready:
                 self.send_error_json(
                     503,
-                    "Der Download-Server (Laptop) lädt gerade seine Werkzeuge "
-                    "(yt-dlp und ffmpeg). Das dauert nur beim ersten Mal ein bis zwei Minuten – "
-                    "bitte gleich erneut versuchen.",
+                    "The download server is loading its tools right now "
+                    "(yt-dlp and ffmpeg). This only takes a minute or two the first time – "
+                    "please try again shortly.",
                 )
                 return
 
-        # Ohne fertige Werkzeuge übernimmt die Cloud (funktioniert für alle
-        # Seiten außer YouTube).
+        # Without ready tools the cloud takes over (works for all
+        # sites except YouTube).
         runner = "agent" if (agent_ready and tools_ready) else "local"
         job = create_job(url, fmt, quality, runner=runner)
         self.send_json(
@@ -1392,12 +1418,12 @@ class Handler(BaseHTTPRequestHandler):
     def do_DELETE(self) -> None:  # noqa: N802
         path = urlparse(self.path).path
         if not path.startswith("/api/jobs/"):
-            self.send_error_json(404, "Nicht gefunden.")
+            self.send_error_json(404, "Not found.")
             return
         jid = path[len("/api/jobs/"):].strip("/")
         job = JOBS.get(jid)
         if not job:
-            self.send_error_json(404, "Auftrag nicht gefunden.")
+            self.send_error_json(404, "Job not found.")
             return
         job["canceled"] = True
         proc = job.get("process")
@@ -1407,7 +1433,7 @@ class Handler(BaseHTTPRequestHandler):
             job["status"] = "canceled"
             job["phase"] = "canceled"
         self.send_json(200, {"ok": True})
-        # Aufräumen, sobald der Worker fertig ist
+        # Clean up once the worker is done
         threading.Thread(target=self._delayed_cleanup, args=(jid,), daemon=True).start()
 
     def _delayed_cleanup(self, jid: str) -> None:
@@ -1421,32 +1447,32 @@ class Handler(BaseHTTPRequestHandler):
         if job:
             shutil.rmtree(job["dir"], ignore_errors=True)
 
-    # ----- Dateien ---------------------------------------------------------
+    # ----- Files -----------------------------------------------------------
 
     def serve_file(self, path: str) -> None:
         rest = path[len("/api/files/"):]
         parts = rest.split("/", 1)
         if len(parts) != 2:
-            self.send_error_json(404, "Datei nicht gefunden.")
+            self.send_error_json(404, "File not found.")
             return
         jid = unquote(parts[0])
         name = unquote(parts[1])
         job = JOBS.get(jid)
         if not job or job["status"] != "done" or not job.get("filename"):
-            self.send_error_json(404, "Datei nicht gefunden.")
+            self.send_error_json(404, "File not found.")
             return
         if name != job["filename"]:
-            self.send_error_json(404, "Datei nicht gefunden.")
+            self.send_error_json(404, "File not found.")
             return
         file_path = Path(job["dir"]) / name
         try:
             file_path = file_path.resolve()
             file_path.relative_to(Path(job["dir"]).resolve())
         except (OSError, ValueError):
-            self.send_error_json(404, "Datei nicht gefunden.")
+            self.send_error_json(404, "File not found.")
             return
         if not file_path.is_file():
-            self.send_error_json(404, "Datei nicht gefunden.")
+            self.send_error_json(404, "File not found.")
             return
 
         size = file_path.stat().st_size
@@ -1481,10 +1507,10 @@ class Handler(BaseHTTPRequestHandler):
         try:
             target.relative_to(WEB_DIR.resolve())
         except ValueError:
-            self.send_error_json(404, "Nicht gefunden.")
+            self.send_error_json(404, "Not found.")
             return
         if not target.is_file():
-            self.send_error_json(404, "Nicht gefunden.")
+            self.send_error_json(404, "Not found.")
             return
 
         data = target.read_bytes()
@@ -1509,34 +1535,34 @@ class Handler(BaseHTTPRequestHandler):
         except (BrokenPipeError, ConnectionResetError):
             pass
 
-    def log_message(self, fmt: str, *args) -> None:  # leiser loggen
+    def log_message(self, fmt: str, *args) -> None:  # log quietly
         sys.stderr.write(f"[{time.strftime('%H:%M:%S')}] {self.client_ip()} {fmt % args}\n")
 
 
 def main() -> None:
     if YTDLP is None:
-        print("FEHLER: yt-dlp wurde nicht gefunden.")
-        print("Lege yt-dlp.exe in 'YT DLP' ab oder installiere es (pip install yt-dlp).")
+        print("ERROR: yt-dlp was not found.")
+        print("Place yt-dlp.exe in 'YT DLP' or install it (pip install yt-dlp).")
         sys.exit(1)
 
     print("Video Downloader Tool")
-    print(f"  yt-dlp:  {' '.join(YTDLP)} ({YTDLP_VERSION or 'unbekannt'})")
-    print(f"  deno:    {DENO_VERSION or 'nicht gefunden'}")
-    print(f"  ffmpeg:  {FFMPEG_DIR or 'nicht gefunden'}")
+    print(f"  yt-dlp:  {' '.join(YTDLP)} ({YTDLP_VERSION or 'unknown'})")
+    print(f"  deno:    {DENO_VERSION or 'not found'}")
+    print(f"  ffmpeg:  {FFMPEG_DIR or 'not found'}")
     if COOKIES_FILE:
-        cookie_label = "gesetzt ({} YouTube-Cookies)".format(COOKIE_INFO["youtube"])
+        cookie_label = "set ({} YouTube cookies)".format(COOKIE_INFO["youtube"])
     else:
-        cookie_label = "keine"
+        cookie_label = "none"
     print(f"  Cookies: {cookie_label}")
-    print(f"  Agent:   {'Token gesetzt' if AGENT_TOKEN else 'kein AGENT_TOKEN (Laptop-Modus aus)'}")
-    print(f"  Admin:   {'Token gesetzt' if ADMIN_TOKEN else 'kein ADMIN_TOKEN (Fernsteuerung aus)'}")
-    print(f"  Lokal:   http://localhost:{PORT}")
+    print(f"  Agent:   {'token set' if AGENT_TOKEN else 'no AGENT_TOKEN (agent mode off)'}")
+    print(f"  Admin:   {'token set' if ADMIN_TOKEN else 'no ADMIN_TOKEN (remote control off)'}")
+    print(f"  Local:   http://localhost:{PORT}")
 
     load_state()
     if schedule_active():
         print(f"  Plan:    {SCHEDULE['action']} in {max(0, int(float(SCHEDULE['at']) - time.time()))} s")
 
-    # Alte Downloads beim Start entfernen
+    # Remove old downloads on startup
     for entry in DOWNLOAD_DIR.iterdir():
         if entry.is_dir():
             shutil.rmtree(entry, ignore_errors=True)
@@ -1553,7 +1579,7 @@ def main() -> None:
     try:
         server.serve_forever()
     except KeyboardInterrupt:
-        print("\nBeende Server ...")
+        print("\nStopping server ...")
     finally:
         server.server_close()
 
